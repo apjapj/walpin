@@ -1,0 +1,284 @@
+package postgres
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/apjapj/walpin/internal/pin"
+	"github.com/apjapj/walpin/internal/pin/pintest"
+)
+
+// newDB creates a database for one test on the server named by
+// WALPIN_TEST_STORE_DSN (keyword=value form), and drops it afterwards.
+func newDB(t testing.TB) string {
+	t.Helper()
+	base := os.Getenv("WALPIN_TEST_STORE_DSN")
+	if base == "" {
+		t.Skip("WALPIN_TEST_STORE_DSN is not set; dev/run.sh sets it")
+	}
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "pins_" + strings.ToLower(rand.Text())
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		defer admin.Close(ctx)
+		if _, err := admin.Exec(ctx, "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+			t.Error(err)
+		}
+	})
+	return base + " dbname=" + name
+}
+
+func newStore(t testing.TB) string {
+	t.Helper()
+	dsn := newDB(t)
+	if err := Init(context.Background(), dsn); err != nil {
+		t.Fatal(err)
+	}
+	return dsn
+}
+
+func mustOpen(t testing.TB, dsn string, minHold time.Duration, now func() time.Time) *Store {
+	t.Helper()
+	s, err := Open(context.Background(), dsn, minHold, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func TestConformance(t *testing.T) {
+	pintest.Run(t, func(t *testing.T, minHold time.Duration, now func() time.Time) (pin.Store, pin.Store) {
+		dsn := newStore(t)
+		return mustOpen(t, dsn, minHold, now), mustOpen(t, dsn, minHold, now)
+	})
+}
+
+func TestMissingStoreIsNotAnEmptyStore(t *testing.T) {
+	ctx := context.Background()
+	dsn := newDB(t)
+	if _, err := Open(ctx, dsn, 0, nil); err == nil {
+		t.Fatal("opened a database without a store")
+	}
+	if err := Init(ctx, dsn); err != nil {
+		t.Fatal(err)
+	}
+	if err := Init(ctx, dsn); err == nil {
+		t.Fatal("Init overwrote an existing store")
+	}
+	if _, err := Open(ctx, dsn+" options='-c synchronous_commit=off'", 0, nil); err == nil {
+		t.Fatal("opened with synchronous_commit off")
+	}
+	if _, err := Open(ctx, "port=nonsense password=hunter2", 0, nil); err == nil || strings.Contains(err.Error(), "hunter2") {
+		t.Fatalf("bad connection string: %v", err)
+	}
+}
+
+// Releases, drains and transactions race on a few tenants. A pin must never be
+// dropped while a transaction on it is in flight, and no call may fail.
+func TestReleaseNeverDropsABusyPin(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	dsn := newStore(t)
+	proxy, runner := mustOpen(t, dsn, 0, nil), mustOpen(t, dsn, 0, nil)
+	tenants := []string{"a", "b", "c"}
+	stop := make(chan struct{})
+	var workers, churn sync.WaitGroup
+	for i := range 12 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			tenant := tenants[i%len(tenants)]
+			for n := range 60 {
+				owner, tok, err := proxy.Begin(ctx, tenant, []pin.Cluster{pin.Blue, pin.Green}[(i+n)%2])
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				snap, err := proxy.Snapshot(ctx)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				found := false
+				for _, p := range snap.Pins {
+					found = found || p.Tenant == tenant && p.Owner == owner && p.InFlight > 0
+				}
+				if !found {
+					t.Errorf("%s: pin on %s gone or moved while in flight", tenant, owner)
+				}
+				if err := proxy.Complete(ctx, tenant, tok, pin.LSN(n+1)); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	churn.Add(2)
+	go func() {
+		defer churn.Done()
+		for {
+			for _, c := range []pin.Cluster{pin.Blue, pin.Green} {
+				if _, err := runner.Release(ctx, c, 1<<40); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+			select {
+			case <-stop:
+				return
+			default:
+			}
+		}
+	}()
+	go func() {
+		defer churn.Done()
+		for n := 0; ; n++ {
+			tenant := tenants[n%len(tenants)]
+			id, _, pinned, err := runner.StartDrain(ctx, tenant, 20*time.Millisecond)
+			if err != nil && err != pin.ErrDraining {
+				t.Error(err)
+				return
+			}
+			if pinned && err == nil {
+				if _, err := runner.FinishDrain(ctx, tenant, id, 1<<40); err != nil {
+					t.Error(err)
+					return
+				}
+				if err := runner.CancelDrain(ctx, tenant, id); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+			select {
+			case <-stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}()
+	workers.Wait()
+	close(stop)
+	churn.Wait()
+}
+
+// relay forwards connections to the store server until it is frozen. Frozen, it
+// keeps connections open and passes nothing on, like a network dropping packets.
+func relay(t *testing.T, target string) (port string, freeze func()) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var frozen atomic.Bool
+	var mu sync.Mutex
+	var conns []net.Conn
+	t.Cleanup(func() {
+		l.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			c.Close()
+		}
+	})
+	pipe := func(dst, src net.Conn) {
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := src.Read(buf)
+			if err != nil {
+				return
+			}
+			if !frozen.Load() {
+				dst.Write(buf[:n])
+			}
+		}
+	}
+	go func() {
+		for {
+			in, err := l.Accept()
+			if err != nil {
+				return
+			}
+			out, err := net.Dial("tcp", target)
+			if err != nil {
+				in.Close()
+				continue
+			}
+			mu.Lock()
+			conns = append(conns, in, out)
+			mu.Unlock()
+			go pipe(out, in)
+			go pipe(in, out)
+		}
+	}()
+	_, port, _ = net.SplitHostPort(l.Addr().String())
+	return port, func() { frozen.Store(true) }
+}
+
+// A store that stops answering must not hold a caller for ever.
+func TestSilentStoreTimesOut(t *testing.T) {
+	ctx := context.Background()
+	dsn := newStore(t)
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, freeze := relay(t, net.JoinHostPort(cfg.Host, strconv.Itoa(int(cfg.Port))))
+	s, err := Open(ctx, dsn+" host=127.0.0.1 sslmode=disable port="+port, 0, nil, WithTimeout(500*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	_, tok, err := s.Begin(ctx, "acme", pin.Blue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	freeze()
+	for name, call := range map[string]func() error{
+		"Begin":     func() error { _, _, err := s.Begin(ctx, "acme", pin.Blue); return err },
+		"Complete":  func() error { return s.Complete(ctx, "acme", tok, 1) },
+		"Heartbeat": func() error { return s.Heartbeat(ctx, time.Second) },
+		"Snapshot":  func() error { _, err := s.Snapshot(ctx); return err },
+	} {
+		start := time.Now()
+		err := call()
+		if d := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || d > 3*time.Second {
+			t.Errorf("%s: %v after %s", name, err, d)
+		}
+	}
+	start := time.Now()
+	s.Close()
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("Close took %s", d)
+	}
+}
+
+func BenchmarkBeginComplete(b *testing.B) {
+	ctx := context.Background()
+	s := mustOpen(b, newStore(b), 0, nil)
+	for i := 0; b.Loop(); i++ {
+		_, tx, err := s.Begin(ctx, "acme", pin.Blue)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := s.Complete(ctx, "acme", tx, pin.LSN(i)); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

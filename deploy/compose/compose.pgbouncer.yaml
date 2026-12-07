@@ -1,0 +1,22 @@
+# Optional overlay: one PgBouncer in front of each cluster. No published ports.
+x-pooler: &pooler
+  image: walpin-pgbouncer:test
+  build: ../pgbouncer
+
+services:
+  pooler-blue:
+    <<: *pooler
+    volumes: ["../pgbouncer/blue.ini:/etc/pgbouncer/pgbouncer.ini:ro"]
+    depends_on:
+      blue: {condition: service_healthy}
+  pooler-green:
+    <<: *pooler
+    volumes: ["../pgbouncer/green.ini:/etc/pgbouncer/pgbouncer.ini:ro"]
+    depends_on:
+      green: {condition: service_healthy}
+  # In front of the walpin proxy, which runs in the dev container.
+  pooler-walpin:
+    <<: *pooler
+    volumes:
+      - ../pgbouncer/walpin.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ../pgbouncer/walpin-users.txt:/etc/pgbouncer/userlist.txt:ro

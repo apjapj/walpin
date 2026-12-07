@@ -1,0 +1,72 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"os"
+	"time"
+
+	"github.com/apjapj/walpin/internal/pin"
+	"github.com/apjapj/walpin/internal/pin/postgres"
+	"github.com/apjapj/walpin/internal/pin/sqlite"
+)
+
+type pinStore interface {
+	pin.Store
+	pin.Inspector
+	Close() error
+}
+
+// storeFlags says where the pins are: a SQLite file or a PostgreSQL database.
+type storeFlags struct {
+	path, dsn *string
+	timeout   *time.Duration
+}
+
+func addStoreFlags(fs *flag.FlagSet) storeFlags {
+	return storeFlags{
+		path: fs.String("store", envOr("WALPIN_STORE", ""), "path of the SQLite pin store (env WALPIN_STORE)"),
+		// No default from the environment: usage output would print it.
+		dsn:     fs.String("store-dsn", "", "connection string of a PostgreSQL pin store, instead of -store (env WALPIN_STORE_DSN)"),
+		timeout: fs.Duration("store-timeout", postgres.DefaultTimeout, "longest one call to a PostgreSQL pin store may take"),
+	}
+}
+
+// check reads the environment and requires exactly one of the two.
+func (f storeFlags) check() error {
+	if *f.dsn == "" {
+		*f.dsn = os.Getenv("WALPIN_STORE_DSN")
+	}
+	if (*f.path == "") == (*f.dsn == "") {
+		return errors.New("give exactly one of -store (WALPIN_STORE) and -store-dsn (WALPIN_STORE_DSN)")
+	}
+	if *f.timeout <= 0 {
+		return errors.New("-store-timeout must be positive")
+	}
+	return nil
+}
+
+func (f storeFlags) open(ctx context.Context, minHold time.Duration) (pinStore, error) {
+	if *f.dsn != "" {
+		s, err := postgres.Open(ctx, *f.dsn, minHold, nil, postgres.WithTimeout(*f.timeout))
+		if err != nil {
+			return nil, err
+		}
+		return s, nil
+	}
+	s, err := sqlite.Open(ctx, *f.path, minHold, nil)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (f storeFlags) create(ctx context.Context) error {
+	if *f.dsn != "" {
+		ctx, cancel := context.WithTimeout(ctx, *f.timeout)
+		defer cancel()
+		return postgres.Init(ctx, *f.dsn)
+	}
+	return sqlite.Init(ctx, *f.path)
+}

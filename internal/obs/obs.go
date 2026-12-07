@@ -1,0 +1,204 @@
+// Package obs reports what a store holds, for the status command and for
+// Prometheus. Nothing here names a tenant in metrics: they are aggregates.
+package obs
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"sort"
+	"time"
+
+	"github.com/apjapj/walpin/internal/pin"
+)
+
+// Positions is how far the other cluster has confirmed each owner's WAL.
+type Positions interface {
+	Confirmed(ctx context.Context, owner pin.Cluster) (pin.LSN, error)
+}
+
+// Source is what the metrics are computed from. Positions may be nil.
+type Source struct {
+	Store     pin.Inspector
+	Positions Positions
+	Now       func() time.Time
+	// Extra writes more metric lines, for example the proxy's counters.
+	Extra func(w io.Writer)
+}
+
+// Waiting says, for each owner, the largest number of bytes of WAL that a pin's
+// release is still waiting for, given the confirmed positions. A pin with
+// nothing to wait for counts as zero. Owners whose position is unknown are
+// missing.
+func Waiting(snap pin.Snapshot, confirmed map[pin.Cluster]pin.LSN) map[pin.Cluster]uint64 {
+	out := map[pin.Cluster]uint64{}
+	for _, p := range snap.Pins {
+		c, ok := confirmed[p.Owner]
+		if !ok {
+			continue
+		}
+		var w uint64
+		if p.LSN > c {
+			w = uint64(p.LSN - c)
+		}
+		if w > out[p.Owner] {
+			out[p.Owner] = w
+		}
+	}
+	for c := range confirmed {
+		if _, ok := out[c]; !ok {
+			out[c] = 0
+		}
+	}
+	return out
+}
+
+// Confirmed reads both owners' positions, leaving out one that cannot be read.
+func Confirmed(ctx context.Context, p Positions) (map[pin.Cluster]pin.LSN, map[pin.Cluster]error) {
+	out, errs := map[pin.Cluster]pin.LSN{}, map[pin.Cluster]error{}
+	if p == nil {
+		return out, errs
+	}
+	for _, c := range []pin.Cluster{pin.Blue, pin.Green} {
+		if v, err := p.Confirmed(ctx, c); err != nil {
+			errs[c] = err
+		} else {
+			out[c] = v
+		}
+	}
+	return out, errs
+}
+
+// WriteMetrics writes the Prometheus text format.
+func (s Source) WriteMetrics(ctx context.Context, w io.Writer) error {
+	now := time.Now
+	if s.Now != nil {
+		now = s.Now
+	}
+	snap, err := s.Store.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	confirmed, errs := Confirmed(ctx, s.Positions)
+	t := now()
+
+	fmt.Fprintln(w, "# HELP walpin_pins Tenants currently pinned, by owning cluster.")
+	fmt.Fprintln(w, "# TYPE walpin_pins gauge")
+	count := map[pin.Cluster]int{pin.Blue: 0, pin.Green: 0}
+	inflight := map[pin.Cluster]int{}
+	oldest := map[pin.Cluster]float64{}
+	waiting := 0
+	for _, p := range snap.Pins {
+		count[p.Owner]++
+		inflight[p.Owner] += p.InFlight
+		if !p.LastWrite.IsZero() {
+			if age := t.Sub(p.LastWrite).Seconds(); age > oldest[p.Owner] {
+				oldest[p.Owner] = age
+			}
+		}
+		if p.LSN != 0 {
+			waiting++
+		}
+	}
+	for _, c := range sortedClusters(count) {
+		fmt.Fprintf(w, "walpin_pins{owner=%q} %d\n", c, count[c])
+	}
+	fmt.Fprintln(w, "# HELP walpin_pins_with_writes Pins that still carry a write position to be confirmed.")
+	fmt.Fprintln(w, "# TYPE walpin_pins_with_writes gauge")
+	fmt.Fprintf(w, "walpin_pins_with_writes %d\n", waiting)
+	fmt.Fprintln(w, "# HELP walpin_transactions_in_flight Transactions the store has begun and not finished.")
+	fmt.Fprintln(w, "# TYPE walpin_transactions_in_flight gauge")
+	for _, c := range sortedClusters(count) {
+		fmt.Fprintf(w, "walpin_transactions_in_flight{owner=%q} %d\n", c, inflight[c])
+	}
+	fmt.Fprintln(w, "# HELP walpin_oldest_pin_write_age_seconds Age of the oldest last write among pins, by owner.")
+	fmt.Fprintln(w, "# TYPE walpin_oldest_pin_write_age_seconds gauge")
+	for _, c := range sortedClusters(count) {
+		fmt.Fprintf(w, "walpin_oldest_pin_write_age_seconds{owner=%q} %.3f\n", c, oldest[c])
+	}
+	if s.Positions != nil {
+		fmt.Fprintln(w, "# HELP walpin_release_wait_bytes WAL bytes the slowest pin of an owner is still waiting for the other cluster to confirm.")
+		fmt.Fprintln(w, "# TYPE walpin_release_wait_bytes gauge")
+		wait := Waiting(snap, confirmed)
+		for _, c := range sortedClusters(count) {
+			if v, ok := wait[c]; ok {
+				fmt.Fprintf(w, "walpin_release_wait_bytes{owner=%q} %d\n", c, v)
+			}
+		}
+		fmt.Fprintln(w, "# HELP walpin_slot_readable Whether the replication slot that confirms an owner's WAL could be read.")
+		fmt.Fprintln(w, "# TYPE walpin_slot_readable gauge")
+		for _, c := range sortedClusters(count) {
+			v := 1
+			if errs[c] != nil {
+				v = 0
+			}
+			fmt.Fprintf(w, "walpin_slot_readable{owner=%q} %d\n", c, v)
+		}
+	}
+	var live, expired, condemned int
+	for _, h := range snap.Holders {
+		switch {
+		case h.Reaped:
+		case h.Condemned:
+			condemned++
+		case h.Until.Before(t):
+			expired++
+		default:
+			live++
+		}
+	}
+	fmt.Fprintln(w, "# HELP walpin_holders Proxies known to the store, by state. Reaped ones are not counted.")
+	fmt.Fprintln(w, "# TYPE walpin_holders gauge")
+	fmt.Fprintf(w, "walpin_holders{state=\"live\"} %d\n", live)
+	fmt.Fprintf(w, "walpin_holders{state=\"expired\"} %d\n", expired)
+	fmt.Fprintf(w, "walpin_holders{state=\"condemned\"} %d\n", condemned)
+	if s.Extra != nil {
+		s.Extra(w)
+	}
+	return nil
+}
+
+func sortedClusters[V any](m map[pin.Cluster]V) []pin.Cluster {
+	out := make([]pin.Cluster, 0, len(m))
+	for c := range m {
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// Handler serves WriteMetrics at /metrics.
+func (s Source) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		var buf bufWriter
+		if err := s.WriteMetrics(ctx, &buf); err != nil {
+			http.Error(w, "walpin: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		w.Write(buf.b)
+	})
+	return mux
+}
+
+type bufWriter struct{ b []byte }
+
+func (w *bufWriter) Write(p []byte) (int, error) { w.b = append(w.b, p...); return len(p), nil }
+
+// Serve serves the handler on addr until ctx is done. The listener has no
+// authentication, so it should be loopback or a private network.
+func Serve(ctx context.Context, addr string, h http.Handler) (net.Addr, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second}
+	go srv.Serve(ln)
+	go func() { <-ctx.Done(); srv.Close() }()
+	return ln.Addr(), nil
+}

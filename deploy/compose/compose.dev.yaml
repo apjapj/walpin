@@ -1,0 +1,30 @@
+# Overlay: a tool container on the same network as the clusters. It gets the
+# source tree, but no Docker socket and no published ports.
+services:
+  dev:
+    image: ${WALPIN_DEV_IMAGE:-walpin-dev:local}
+    build: ../dev
+    user: "${WALPIN_UID:-1000}:${WALPIN_GID:-1000}"
+    working_dir: /src
+    entrypoint: []
+    command: ["sleep", "infinity"]
+    environment:
+      WALPIN_DIRECT: "1"
+      WALPIN_TEST_STORE_DSN: "host=store user=postgres dbname=postgres"
+      HOME: /src/.cache/home
+      GOCACHE: /src/.cache/go-build
+      GOPATH: /src/.cache/go
+    volumes: ["../..:/src"]
+    depends_on:
+      blue: {condition: service_healthy}
+      green: {condition: service_healthy}
+      store: {condition: service_healthy}
+  # A third server for the PostgreSQL pin store. It is neither blue nor green.
+  store:
+    image: postgres:18
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 1s
+      retries: 60

@@ -1,0 +1,170 @@
+# walpin
+
+<img src="docs/mascot/mascot.svg" alt="Walt the walrus, holding two safety pins between a blue and a green iceberg" width="240">
+
+LSN-released database pins for gradual PostgreSQL migrations and blue/green splits.
+
+**Version 0.22.2. Working proxy with the dead-proxy guard, SCRAM login and TLS. Early: not for production.**
+
+## The problem
+With two writable clusters replicating to each other, moving a tenant before its
+latest writes have arrived causes stale reads and conflicting writes. walpin
+pins a tenant to one cluster until the other has confirmed those writes.
+
+The idea follows LinkedIn Engineering's
+["The Database Pin"](https://www.linkedin.com/blog/engineering/infrastructure/the-database-pin-zero-downtime-database-migrations-with-strong-read-after-write-consistency),
+with release based on replication position instead of a time-to-live.
+
+## What it is for
+- A saved change that seems to vanish because its tenant moved before replication did
+- A lag spike that outlasts a time-based pin
+- App hosts that disagree about a migration ramp and write one tenant on both sides
+- Moving to a new Postgres version, region or provider a few tenants at a time
+
+Try the first two with `test/demo/run.sh` ([walkthrough](docs/demo.md)).
+[Use cases](docs/use-cases.md) lists what is demonstrated, what is not yet,
+and when you do not need walpin.
+
+**Busy tenants** may never reach a quiet moment for an ordinary release.
+A drain briefly holds their new transactions so they can move, and gives
+up after a timeout. `walpin run -drain-after 30s` drains busy tenants
+automatically ([runner](docs/runner.md)).
+
+## When to use something else
+walpin is not a sharding tool or a general pooler, and it does not support
+session state ([limits](docs/proxy.md#session-state-is-not-kept)). For
+sharding, look at [PgDog](https://github.com/pgdogdev/pgdog) (AGPL-3.0). Its
+documented cutover moves a whole database at once, pausing queries while the
+destination catches up, and was marked experimental when read in December 2026.
+walpin instead moves tenants a few at a time between two clusters that both take
+writes. The two have not been tested against each other.
+
+## Status
+
+| Component | State |
+|---|---|
+| Ramp assignment | Working |
+| Pin store | In memory, SQLite (one host), or PostgreSQL (several hosts) |
+| LSN parsing | Working |
+| Single release pass | Working |
+| Tenant drain | Working, across processes and hosts with a shared store |
+| Reaper for dead proxies | Working |
+| Runner (`walpin run`): release and reap on a timer | Working |
+| Stale-read and lag demo | Working |
+| Replication assumption test | Working |
+| Automatic draining of busy tenants (`walpin run -drain-after`) | Working |
+| Multi-host pin store (PostgreSQL) | New; run across hosts, one synchronous failover tested |
+| Preflight check, status command, Prometheus metrics | Working; see [operating](docs/operating.md) |
+| Chaos tests: a full migration under load with stalls | Working |
+| Routing proxy (`walpin proxy`) | Pins, routes per transaction, guarded against dying, SCRAM login and TLS; see [proxy](docs/proxy.md) |
+
+## Quick start
+Needs the Go version named in `go.mod`, or use the dev container. The integration test and demo also need Docker with Compose and pulls
+`postgres:18` if it is missing.
+
+```bash
+go test ./...
+go run ./cmd/walpin -version
+test/integration/replication.sh
+test/demo/run.sh
+```
+
+## Running it
+You need two PostgreSQL clusters replicating to each other
+([how](docs/examples.md)). Below, the database is `app`; the examples use
+`postgres`, so put your database's name in their connection strings.
+
+**1. On both clusters**, as a superuser, install the guard and create walpin's two
+roles:
+```bash
+psql -d app -v ON_ERROR_STOP=1 -f deploy/sql/guard.sql -f deploy/sql/roles.sql
+```
+Add `-h` for each cluster. Set a password for `walpin_proxy` and `walpin_runner`,
+and grant `walpin_proxy` what your application needs, for example:
+```sql
+GRANT SELECT, INSERT, UPDATE, DELETE ON orders TO walpin_proxy;
+```
+
+**2. Create the pin store and check the setup:**
+```bash
+export WALPIN_STORE=/var/lib/walpin/pins.db
+export WALPIN_BLUE='host=blue user=walpin_runner dbname=app'
+export WALPIN_GREEN='host=green user=walpin_runner dbname=app'
+walpin init
+walpin check -proxy-role walpin_proxy
+```
+
+**3. Start the runner**, with those settings:
+```bash
+walpin run
+```
+
+**4. Start the proxy** in another shell, with its own role:
+```bash
+export WALPIN_STORE=/var/lib/walpin/pins.db
+export WALPIN_BLUE='host=blue user=walpin_proxy dbname=app'
+export WALPIN_GREEN='host=green user=walpin_proxy dbname=app'
+walpin proxy -tenants acme,globex -percent 10
+```
+Give passwords in a `.pgpass` file or `PGPASSWORD`, not on a command line.
+Applications connect to `127.0.0.1:6432` as `walpin_proxy`, with the tenant as the
+database name: `psql 'host=127.0.0.1 port=6432 user=walpin_proxy dbname=acme'`.
+Anything beyond loopback needs logins and TLS. See [proxy](docs/proxy.md) and
+[runner](docs/runner.md).
+
+walpin is a command-line tool. Its Go packages are under `internal/` and cannot
+be imported by other modules.
+
+Building needs CGO and a C compiler, because the proxy's SQL parser is C:
+
+```bash
+CGO_ENABLED=1 go build ./cmd/walpin
+```
+
+Or build a container image; no image is published yet:
+
+```bash
+docker build -f deploy/walpin/Dockerfile -t walpin .
+docker run --rm walpin -version
+```
+The image runs as user 10001 with `walpin` as its entry point. Keep a SQLite pin
+store on a volume at `/var/lib/walpin`. The proxy listens on the container's own
+loopback unless you give `-listen 0.0.0.0:6432` with logins and TLS, see
+[proxy](docs/proxy.md). Mounted certificate and auth files must be readable by
+that user.
+
+## Development in a container
+To keep Go and PostgreSQL tools off the host, use
+`dev/run.sh go test ./...`. It needs only Docker with Compose. See
+[development](docs/development.md).
+
+## Optional: PgBouncer
+walpin works without it. With `walpin proxy`, PgBouncer may sit **in front of**
+the proxy (applications, PgBouncer, walpin, clusters), never between the proxy and
+a cluster. The repository also has an overlay with a pooler in front of each
+cluster, with a smoke test for queries and `PAUSE`/`RESUME`; it is not for use
+behind `walpin proxy`. See [PgBouncer](docs/pgbouncer.md).
+
+## Documentation
+- [Design](docs/design.md)
+- [Use cases](docs/use-cases.md)
+- [Examples](docs/examples.md)
+- [Demo](docs/demo.md)
+- [Pin stores](docs/pin-store.md)
+- [Reaper](docs/reaper.md)
+- [Runner](docs/runner.md)
+- [Proxy](docs/proxy.md)
+- [Operating: check, status, metrics](docs/operating.md)
+- [Development](docs/development.md)
+- [PgBouncer (optional)](docs/pgbouncer.md)
+- [Security](SECURITY.md)
+- [Changelog](CHANGELOG.md)
+
+## Licence
+[Apache License 2.0](LICENSE). [NOTICE](NOTICE) credits the pg-proxy library
+that the proxy is built on.
+
+## Versioning
+[Semantic versioning](https://semver.org/), with no compatibility promise before
+1.0. The `VERSION` file is the source of truth; every change to behaviour bumps
+it and updates the changelog and README. A test checks that both mention it.

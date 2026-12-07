@@ -1,0 +1,10 @@
+walpin
+Copyright 2026 Piotr Adamiak
+
+This product includes software developed at Datadog (https://www.datadoghq.com/):
+the github.com/DataDog/pg-proxy library, used under the Apache License 2.0.
+Copyright 2026-Present Datadog, Inc.
+
+Other dependencies keep their own licences (pgx: MIT; modernc.org/sqlite and its
+dependencies: BSD-3-Clause and similar). `go mod download` fetches each with its
+licence file.

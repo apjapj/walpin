@@ -1,0 +1,102 @@
+# PgBouncer (optional)
+
+walpin does not require PgBouncer. Add it if you want connection pooling in
+front of each cluster, or a pause for a single-writer switchover.
+
+**Verification status:** the smoke test below passes. It does not run pinning or
+replication traffic through the poolers. The proxy combinations are tested as
+described under "With the walpin proxy".
+
+## Where it sits
+
+The first picture is for an application that does its own routing. With
+`walpin proxy`, do not put a pooler between the proxy and a cluster; see
+"With the walpin proxy".
+
+```text
+app + pin logic ──┬─► pooler-blue  ─► blue
+                  └─► pooler-green ─► green
+
+blue ◄── logical replication (direct, not pooled) ──► green
+```
+
+The application decides the cluster, then connects to that cluster's pooler.
+
+| Job | Done by |
+|---|---|
+| Choosing a tenant's cluster, pinning, release | walpin |
+| Sharing server connections | PgBouncer |
+| Holding new queries for a switchover | PgBouncer `PAUSE` / `RESUME` |
+| Replication | PostgreSQL, over direct connections |
+
+PgBouncer does not pin tenants or compare WAL positions.
+
+## With the walpin proxy
+The [proxy](proxy.md) does its own pooling per transaction. Two ways to combine it
+with PgBouncer, one that works and one that does not:
+
+```text
+apps ─► PgBouncer ─► walpin proxy ─► blue / green        works, tested
+walpin proxy ─► PgBouncer (transaction mode) ─► cluster   does not work
+```
+
+- **In front:** `test/pgbouncer/front.sh` runs it end to end, with clients logging
+  in to PgBouncer with SCRAM and PgBouncer logging in to the proxy over TLS as the
+  same user, 20 client connections using prepared
+  statements, and no guard locks left behind. The database entry looks like
+  [walpin.ini](../deploy/pgbouncer/walpin.ini). Use it when you have far more
+  client connections than the proxy should hold.
+- **Behind, in transaction mode:** the proxy's guard takes a session-level
+  advisory lock and releases it when it returns the connection. PgBouncer may run
+  the release on another server connection, so the lock stays held and a later
+  fence waits on it until the connection ends. `test/pgbouncer/guard.sh` shows the
+  leak. Session pooling avoids that but keeps server connections open after a
+  proxy dies, which holds up reaping. Use no pooler between the proxy and a
+  cluster.
+
+PgBouncer's [auth_file format](https://www.pgbouncer.org/config.html#authentication-file-format)
+is also the proxy's `-auth-file` format, so one file can serve both, except that
+the proxy refuses MD5 hashes.
+
+## Try it
+
+```bash
+test/pgbouncer/smoke.sh
+```
+
+Needs Docker with Compose and network access: it builds an image from
+`postgres:18` and installs the `pgbouncer` package. It checks that both poolers
+return a WAL position and that `PAUSE` holds new queries until `RESUME`.
+
+Files: [compose overlay](../deploy/compose/compose.pgbouncer.yaml),
+[Dockerfile](../deploy/pgbouncer/Dockerfile),
+[blue.ini](../deploy/pgbouncer/blue.ini),
+[green.ini](../deploy/pgbouncer/green.ini).
+
+**The test configuration is insecure.** `auth_type = any` lets any client
+connect and administer the pooler. In real use configure authentication (for
+example SCRAM), TLS and `admin_users`.
+
+## Transaction pooling rules
+- Run a transaction and the following `SELECT pg_current_wal_lsn()` against the
+  same cluster. They may use different server connections: the position is
+  cluster-wide, and reading it after commit is at or beyond the commit.
+- Session `SET`, `LISTEN`, session advisory locks and temporary tables kept
+  across transactions do not work reliably. Use `SET LOCAL` where possible.
+- Protocol-level prepared statements need PgBouncer 1.21 or later with
+  `max_prepared_statements` above zero.
+- Keep subscription connections pointed at PostgreSQL itself.
+
+## PAUSE and busy tenants
+`PAUSE <database>` waits for running transactions to finish in transaction mode
+and holds new ones. That helps a switchover of a whole database.
+
+It is **not** the missing per-tenant drain step. Held clients are already
+connected to one cluster's pooler, so on `RESUME` they still run there. Draining
+a tenant needs new transactions held before the cluster is chosen. A pooler
+database per tenant would narrow a pause to one tenant, but not change that.
+
+## Single-writer switchover without walpin
+If a short pause is acceptable and there is one pooler in front of the writer:
+`PAUSE`, wait for the new cluster to catch up, copy sequence values, point the
+database entry at the new cluster, `RELOAD`, then `RESUME`.

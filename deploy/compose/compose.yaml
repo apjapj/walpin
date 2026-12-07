@@ -1,0 +1,14 @@
+# Disposable test clusters. Trust auth, no published ports: never use for real data.
+x-postgres: &postgres
+  image: postgres:18
+  environment:
+    POSTGRES_HOST_AUTH_METHOD: trust
+  command: ["postgres", "-c", "wal_level=logical"]
+  healthcheck:
+    test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+    interval: 1s
+    retries: 60
+
+services:
+  blue: *postgres
+  green: *postgres

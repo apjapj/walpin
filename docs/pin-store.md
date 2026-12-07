@@ -1,0 +1,139 @@
+# Pin stores
+
+| Store | Survives restart | Shared | Use |
+|---|---|---|---|
+| `pin.Memory` | No | One process | Tests |
+| `pin/sqlite` | Yes | Processes on one host | A single proxy host |
+| `pin/postgres` | Yes | Several hosts | More than one proxy host |
+
+Every backend must pass `internal/pin/pintest`.
+
+## SQLite
+
+```go
+// Once, by an operator:
+err := sqlite.Init(ctx, "/var/lib/walpin/pins.db")
+// On every start:
+store, err := sqlite.Open(ctx, "/var/lib/walpin/pins.db", time.Second, nil)
+```
+
+- `Open` never creates a file. A missing or empty file is an error, because an
+  empty store would claim that no tenant is pinned.
+- Before `Init`, including after losing a pin file: stop all writers, confirm
+  that replication has caught up both ways, and only then initialise.
+- Do not restore an old copy of the file. Its pins are out of date.
+- Keep it on a local disk. WAL mode does not work on network filesystems.
+- Commits use `synchronous=FULL`. Every transaction writes twice, at begin and
+  at completion. Writes within one process that arrive while a commit is in
+  progress are grouped into one SQLite transaction and share its sync to disk;
+  a write returns only once it is durable, and a write that fails is undone
+  alone. Other processes still take turns on the file. On a 4-core host (8 clients,
+  proxy, one tenant, unthrottled) grouping raised throughput from 476 to 1008
+  tps; with the store on tmpfs it was 1075 tps. A single client is unchanged.
+- If the store returns an error, do not run the transaction.
+
+## PostgreSQL
+Use a server that is neither blue nor green, so that losing or retiring a side
+does not take the pins with it. Create a database and a role that owns it, then:
+
+```bash
+export WALPIN_STORE_DSN='host=pins.example user=walpin dbname=walpin'
+walpin init                 # once; creates the schema walpin_store
+walpin proxy -tenants acme -percent 10
+```
+`-store-dsn` does the same as the variable; keep passwords in the variable, or in
+a `.pgpass` file. Give exactly one of a file and a connection string.
+
+- `Open` never creates the schema, for the same reason as with a file. The rules
+  for `Init`, restores and schema versions are those of SQLite.
+- It refuses to start if `synchronous_commit` or `fsync` is off.
+- Connect to the server directly or through a pooler, to a primary.
+- Times come from the proxies and the runner, so their clocks must be
+  synchronised (NTP). Skew changes how long holds, drains and leases last.
+- Transactions of one tenant that end together take turns on its pin row.
+
+**Availability.** If the store cannot be reached, no transaction starts: the
+proxies' availability is now the store's. Also:
+- A transaction that ends during an outage cannot be recorded at once. The
+  proxy retries, waiting up to 5s between attempts, and the tenant stays pinned
+  until one succeeds. `walpin_proxy_pending_completions` counts them.
+- After an outage longer than `-lease-ttl`, the runner may condemn live proxies
+  before they renew. A condemned proxy exits, so run proxies under a supervisor
+  that restarts them; the runner then clears its records.
+- Every store call is bounded by `-store-timeout` (default 5s), including when a
+  network silently drops packets. A new transaction waits that long before it
+  is refused.
+- A `Begin` that times out may still have been committed by the server. Its
+  record then keeps the tenant pinned until that proxy restarts and is reaped.
+  This is safe but not retried; `walpin status` shows it as a transaction in
+  flight.
+
+**Standby.** A failover to an asynchronous standby can forget recent pins, which
+is the stale read walpin exists to prevent. Use synchronous replication, and know
+that commits then wait while the only synchronous standby is down. If pins may
+have been lost, stop all writers and let replication catch up both ways before
+continuing.
+
+walpin does not promote a standby; your tooling does. Stop the old primary before
+promoting, or two servers accept pins. Name both servers in the connection string
+so that proxies and the runner find the new primary without a restart:
+
+```
+host=pins-a,pins-b port=5432,5432 user=walpin dbname=walpin target_session_attrs=read-write connect_timeout=2
+```
+Keep `connect_timeout` well below `-store-timeout`, so that a dead first server
+leaves time to try the second.
+
+**Tested so far:** one scripted failover with synchronous replication, with the
+servers on separate hosts and proxies on two hosts. The primary was killed while
+tenants were pinned and the standby promoted about 7 seconds later. Some
+transactions were refused during the switch, no read was stale, and no proxy
+restarted. That was a clean kill.
+
+**A store that stops answering.** Frozen, or with its packets dropped, for 25s:
+a few transactions were refused after the store timeout, no read was stale, no
+proxy restarted and work resumed. One run of each; longer outages were not tested.
+
+**A returned old primary.**
+> **Never let the old primary of the store accept writes again** until it has been
+> rebuilt as a standby. Fence it first: stop it, and keep it from starting.
+
+In a test, the old primary came back, listed first in the connection string, and
+one proxy and the runner were restarted so that they connected to it:
+
+| The old primary | Result |
+|---|---|
+| Still required a synchronous standby it no longer had | No stale read. The restarted proxy could not start, so requests to it failed |
+| No longer required one, so it accepted writes | **Stale reads (29 in one run)**, and a running proxy was refused by the clusters (since 0.20.5 it then exits) |
+
+walpin cannot tell the two stores apart. Keeping the synchronous setting limited
+the damage in this one test; it is not a substitute for fencing the old server.
+
+**Cost.** `BenchmarkBeginComplete` with the server in a container on the same
+host took 1.6 to 1.7 ms per begin and completion pair, against 2.0 ms for
+SQLite in two of three runs (3.3 ms in the first). This includes no network
+between hosts, so expect more in a real deployment. The proxy has had only light
+load with this store, and its throughput ceiling has not been measured.
+
+## Unfinished transactions
+A proxy that dies leaves its in-flight records. The [reaper](reaper.md) clears
+them after fencing the dead proxy.
+
+## Schema versions
+`Open` refuses a file with another schema version, and there is no migration.
+Replacing a pin file follows the same rule as losing one: stop all writers and
+confirm replication has caught up both ways before `Init`.
+
+## Drains
+A drain has a lease. If its process dies, the hold ends when the lease expires
+and the tenant stays where it was. Waiting processes poll the file.
+
+Hosts sharing a store must have a sane clock: stepping it changes how long holds
+and leases last.
+
+## Cost
+`BenchmarkBeginComplete` (one begin and one completion, one caller) took
+1.8 to 2.2 ms per pair in three runs on a 4-core development host,
+inside the dev container. That suggests a ceiling of a few hundred transactions
+per second per pin file on similar hardware. Concurrency and other disks were
+not measured.

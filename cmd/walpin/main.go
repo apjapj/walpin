@@ -1,0 +1,38 @@
+// Command walpin: "walpin proxy" routes tenants by pin, "walpin run" releases
+// pins and reaps dead proxies, and "walpin init" creates the pin store.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+
+	"github.com/apjapj/walpin"
+)
+
+func versionString() string { return walpin.Version }
+
+func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "run":
+			os.Exit(run(os.Args[2:]))
+		case "proxy":
+			os.Exit(proxyCmd(os.Args[2:]))
+		case "check":
+			os.Exit(checkCmd(os.Args[2:]))
+		case "status":
+			os.Exit(statusCmd(os.Args[2:]))
+		case "init":
+			os.Exit(initStore(os.Args[2:]))
+		}
+	}
+	version := flag.Bool("version", false, "print the version and exit")
+	flag.Parse()
+	if *version {
+		fmt.Println("walpin", walpin.Version)
+		return
+	}
+	fmt.Fprintln(os.Stderr, "usage: walpin init (-store PATH | -store-dsn DSN) | walpin run [flags] | walpin proxy [flags] | walpin status [flags] | walpin check -blue DSN -green DSN | walpin -version")
+	os.Exit(1)
+}

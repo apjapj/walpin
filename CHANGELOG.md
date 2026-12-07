@@ -1,0 +1,336 @@
+# Changelog
+
+## 0.22.2 - 2026-12-07
+### Changed
+- A unit test uses a documentation address as its example listen address.
+- Runner: released pins are logged as a total at most once a minute, not on
+  every pass, which buried other lines under load. Reaped records are still
+  logged at once. Use the metrics or `-once` for finer detail.
+
+## 0.22.1 - 2026-12-07
+### Fixed
+- Documentation only: `docs/use-cases.md` said the proxy was not built and that
+  per-tenant overrides did not exist.
+
+## 0.22.0 - 2026-12-07
+### Added
+- The runner removes the records of ended backends from `walpin.backends`, which
+  grew without limit.
+### Changed
+- **Upgrade:** the runner's role needs `DELETE` on `walpin.backends`
+  (`roles.sql` grants it). Without it only the clean-up fails.
+
+## 0.21.0 - 2026-12-07
+### Added
+- `deploy/sql/roles.sql`: creates the proxy and runner roles with their grants.
+- Proxy: warns at start, per cluster, if its role could interfere with the guard.
+### Changed
+- README "Running it" sets up the guard and the two roles step by step.
+
+## 0.20.5 - 2026-12-07
+### Fixed
+- Proxy: if a cluster refuses it as fenced or not registered while its store still
+  accepts it, it now exits with status 1 instead of failing every request.
+- Proxy: a fenced proxy could wait for ever for idle clients to disconnect before
+  exiting. It now drains them, bounded by `-shutdown-timeout`.
+
+## 0.20.4 - 2026-12-07
+### Changed
+- Documentation only: tested behaviour when the PostgreSQL store hangs or is cut
+  off, and what a returned old primary does. Never let it accept writes again
+  (`docs/pin-store.md`).
+
+## 0.20.3 - 2026-12-07
+### Changed
+- Documentation only: what a hung or vanished proxy does to reaping, as tested,
+  the server settings needed and how to recover (`docs/reaper.md`).
+
+## 0.20.2 - 2026-12-07
+### Changed
+- Documentation only: proxy cost remeasured on 0.20.1, higher at 50 tps than the
+  earlier figures (`docs/proxy.md`).
+
+## 0.20.1 - 2026-12-07
+### Fixed
+- SQLite pin store: a caller whose deadline passed during a write could roll back
+  the shared commit, failing other callers' writes with `no such savepoint`.
+- Proxy: temporary tables, SQL `PREPARE`, held cursors and session advisory locks
+  stayed on a server connection, where another client, of any tenant, could use
+  them. The connection is now cleaned when it is returned, which costs one more
+  round trip per transaction (not measured).
+### Changed
+- Documentation: what session state does through the proxy, now tested; where
+  PgBouncer may sit; when to use something else.
+
+## 0.20.0 - 2026-12-07
+### Fixed
+- A client could release the guard on its own transaction, so that a dead proxy
+  was reaped while that transaction could still commit. The proxy's connections
+  are now recorded, and the reaper waits for their backends to exit.
+- A client could fence every proxy. With the separate proxy and runner roles now
+  documented, it cannot. Running as a superuser or owner still allows it.
+### Added
+- `walpin check` requires `max_prepared_transactions = 0`, and `-proxy-role`
+  checks what the proxy's role could do to the guard.
+### Changed
+- **Upgrade:** run `guard.sql` again on both clusters before the new runner.
+- A dead proxy is reaped only once its server connections are gone; see
+  `docs/reaper.md`. Do not pool between the proxy and a cluster.
+
+## 0.19.1 - 2026-12-07
+### Added
+- Tests confirming two known weaknesses, not yet fixed: a client can release the
+  guard on its own transaction, and a client can fence every proxy. See
+  `SECURITY.md`.
+
+## 0.19.0 - 2026-12-07
+### Added
+- Container image for walpin: `deploy/walpin/Dockerfile`.
+- GitHub Actions workflow running every check and building the image. It has not
+  run yet.
+- `SECURITY.md`: how to report, and what walpin trusts, including that clients
+  can interfere with the guard.
+
+## 0.18.3 - 2026-12-07
+### Fixed
+- `walpin status -h`, and its usage after a bad flag, printed `WALPIN_BLUE` and
+  `WALPIN_GREEN`, including any password in them.
+
+## 0.18.2 - 2026-12-07
+### Changed
+- Documentation tidy-up: the README shows the commands instead of library code
+  that others cannot import, and says the build needs CGO.
+- Measurement notes describe the machine instead of naming it.
+
+### Removed
+- The empty `internal/inventory` placeholder.
+
+## 0.18.1 - 2026-12-07
+### Changed
+- Documentation only: how to name two store servers for failover, and what one
+  tested failover did and did not cover.
+
+## 0.18.0 - 2026-12-07
+### Added
+- PostgreSQL pin store: every call is bounded by `-store-timeout` (default 5s),
+  so a silent network can no longer hang a caller, and closing the store does
+  not wait longer than that either.
+- Proxy: if the end of a transaction cannot be recorded, it keeps retrying, so
+  the tenant is no longer left pinned until the proxy restarts. New metric
+  `walpin_proxy_pending_completions`.
+
+## 0.17.0 - 2026-12-07
+### Added
+- PostgreSQL pin store, so proxies on several hosts can share pins:
+  `-store-dsn` (env `WALPIN_STORE_DSN`) on `init`, `proxy`, `run` and `status`,
+  instead of `-store`. It lives on a server that is neither blue nor green.
+  See `docs/pin-store.md`, including what an outage of that server does.
+- The dev setup starts a third PostgreSQL server for its tests.
+
+## 0.16.0 - 2026-12-07
+### Added
+- Per-tenant overrides in the ramp file: `tenant = blue|green` lines next to the
+  percentage, for canaries and holdouts. The runner's drains follow them.
+- Proxy: `-shutdown-timeout`. SIGTERM already let transactions in flight finish
+  and closed idle connections (the library does that when the signal context
+  ends); now the wait is bounded, and tests cover both.
+- Metric `walpin_ramp_overrides`.
+- Proxy cost remeasured with read detection on (`docs/proxy.md`): roughly 5 to 15 ms
+  per transaction at 10 to 50 tps, noisy.
+- Fixed a race in the killed-proxy test, which could kill the proxy before its
+  long statement started; a backend that is merely idle then rolls back at once,
+  so the reaper was right to proceed. The guard was not at fault.
+### Changed
+- Package `ramp`: `Parse` returns a `Config`; `Reload` returns the new `Config`.
+
+## 0.15.0 - 2026-12-07
+### Added
+- Automatic draining: `walpin run -drain-after D` drains a busy tenant whose pin
+  has stayed D although the ramp wants it elsewhere. New flags `-drain-timeout`,
+  `-drain-max`, `-percent`, `-percent-file` and `-migration-id` on `run`, and a
+  `walpin_runner_drains_total` metric.
+- Chaos test for busy tenants, with and without draining. The migration chaos
+  test now runs with draining on and a longer window after the first stall.
+
+## 0.14.0 - 2026-12-07
+### Added
+- `walpin check`: reads both clusters and reports setup mistakes (version,
+  `wal_level`, guard, walpin schema published, subscription origin, slots).
+- `walpin status`: pinned tenants, what each waits for, and the proxies, as text
+  or JSON. Read-only.
+- `-metrics-listen` on `proxy` and `run`: Prometheus metrics at `/metrics`.
+- Chaos tests (`test/chaos/run.sh`): a migration under load with stalls in both
+  directions, with a control that must fail without pins; two proxies with
+  different ramps racing for fresh tenants.
+- Store: `Snapshot`, a read of the whole store.
+
+## 0.13.1 - 2026-12-06
+### Added
+- Licence: Apache-2.0 (`LICENSE`), and `NOTICE` crediting DataDog's pg-proxy.
+
+## 0.13.0 - 2026-12-06
+### Added
+- Proxy: `-percent-file`, a file holding the ramp percentage, reread on `SIGHUP`.
+  A bad file changes nothing. No restart, no dropped connections.
+- Proxy: read-only transactions no longer extend a pin. The cluster's per-backend
+  WAL count (PostgreSQL 18) says whether the connection wrote; anything uncertain
+  counts as a write.
+
+## 0.12.1 - 2026-12-06
+### Changed
+- Documentation only: measured proxy cost at 25 and 50 tps in `docs/proxy.md`,
+  and a list item that had run into the previous line.
+
+## 0.12.0 - 2026-12-06
+### Changed
+- SQLite pin store: concurrent writes in one process share a commit (group
+  commit) and each runs in its own savepoint. Durability is unchanged
+  (`synchronous=FULL`, a write returns after its batch is synced). The proxy
+  with 8 clients went from 476 to 1008 tps on a 4-core host.
+
+## 0.11.0 - 2026-12-06
+### Added
+- Client login and TLS for the proxy: `-auth-file` (PgBouncer's auth_file format,
+  SCRAM-SHA-256 login), `-tls-cert-file` and `-tls-key-file` (TLS becomes
+  mandatory). A listen address other than loopback now needs both.
+- PgBouncer: `test/pgbouncer/front.sh` runs PgBouncer in front of the proxy, with
+  SCRAM over TLS; `test/pgbouncer/guard.sh` shows why a transaction-mode pooler
+  cannot sit between the proxy and a cluster.
+
+### Changed
+- Without `-auth-file` the proxy still accepts only its own role, on loopback.
+- MD5 hashes in the auth file are refused.
+
+
+## 0.10.0 - 2026-12-06
+### Added
+- The proxy now registers its holder on both clusters, sends heartbeats
+  (`-lease-ttl`), and holds a guard on every checked-out connection, so a proxy
+  that dies is reaped by the runner once its transactions are gone. A proxy the
+  store has condemned reports it and exits.
+- `walpin.enter`, `walpin.leave` and `walpin.await_idle` in `deploy/sql/guard.sql`:
+  a per-connection guard that covers autocommit statements. `walpin.guard` and
+  `walpin.fence` are unchanged.
+- `test/proxy` kills a proxy process while a transaction runs through it.
+
+### Changed
+- `pg.Clusters.Fence` also waits for connections held through `walpin.enter`.
+  Reinstall `guard.sql` on both clusters before upgrading the proxy.
+
+
+## 0.9.0 - 2026-12-06
+### Added
+- `walpin proxy`: a PostgreSQL proxy that sends each tenant's transactions to the
+  cluster that owns its pin and records where each transaction ended, so the
+  runner can release the pin. Built on DataDog/pg-proxy, pinned to
+  `da45754` (new dependency).
+- `internal/proxy`, and `test/proxy`, which drives it over the wire protocol with
+  replication stalled during a cutover, in both the simple and extended protocols.
+
+### Limits
+- Loopback only, with no client authentication.
+- Every transaction counts as a write; the guard and heartbeats are not sent
+  yet, so a crashed proxy leaves its tenants pinned. See `docs/proxy.md`.
+
+
+## 0.8.1 - 2026-12-06
+### Changed
+- Reaper docs: how a proxy sends the guard without an extra round trip, and what
+  its measured cost was.
+
+
+## 0.8.0 - 2026-12-06
+### Added
+- `walpin run`: a process that releases pins and reaps dead proxies on a timer,
+  with `-once` for a single pass. `walpin init` creates the SQLite pin store.
+- `internal/pg`: reads replication positions and fences holders over `pgx`
+  (new dependency), replacing the `psql` calls the tests used.
+- `internal/runner`: the pass and the loop. A failing cluster is logged once and
+  does not stop the other side.
+- `test/runner`: runs against two clusters, with replication stalled and with a
+  proxy killed mid-transaction.
+
+### Changed
+- Heartbeats stay with the proxies, which are not built yet; the runner sends none.
+
+
+## 0.7.0 - 2026-12-05
+### Added
+- Reaper (`internal/reap`): clears the in-flight records of dead proxies after
+  fencing them in the pin store and on both clusters.
+- `deploy/sql/guard.sql`: the database fence. Every transaction must call
+  `walpin.guard`.
+- Holder leases (`Heartbeat`, `Condemn`, `Reap`) in every pin store.
+- Crash demo: a proxy killed during a running transaction.
+
+### Changed
+- **Breaking:** `pin.Store` has new methods, and the SQLite schema is version 2.
+  Version 1 pin files are refused; see `docs/pin-store.md` before initialising a
+  new one.
+
+## 0.6.1 - 2026-12-05
+### Added
+- `dev/test-all.sh` runs every check, including the PgBouncer smoke test.
+
+### Changed
+- Pin store cost note no longer names the test machine's processor.
+
+## 0.6.0 - 2026-12-05
+### Added
+- SQLite pin store: pins survive restarts and are shared by processes on one host.
+- `pin.Store` interface and a conformance suite for every backend.
+- Drain leases, so a drainer that dies does not hold a tenant forever.
+
+### Changed
+- **Breaking:** the in-memory store is `pin.Memory` (`pin.NewMemory`). Store
+  methods take a context and can return errors.
+- First third-party dependency: `modernc.org/sqlite`.
+
+## 0.5.0 - 2026-12-05
+### Added
+- Tenant drain (`release.Drain`): holds new transactions, waits for in-flight
+  ones and replication, then drops the pin. Cancels itself after a timeout.
+- Busy-tenant drain demo.
+
+### Changed
+- **Breaking:** `Store.Begin` takes a context and returns an error, because it
+  waits while a tenant is draining.
+
+## 0.4.1 - 2026-12-05
+### Fixed
+- PgBouncer test configuration now names an admin user, so `PAUSE` and `RESUME`
+  work.
+
+### Verified
+- Dev container, race tests, replication test, demo and PgBouncer smoke test on
+  a separate development host.
+
+## 0.4.0 - 2026-12-05
+### Added
+- Containerised development: `dev/run.sh`, dev image and compose overlay.
+- Test scripts and the demo can reach the clusters directly from that container.
+
+## 0.3.0 - 2026-12-05
+### Added
+- Optional PgBouncer overlay, configuration, smoke script and documentation.
+  Not yet built or run.
+
+## 0.2.0 - 2026-12-05
+### Added
+- Release pass over both clusters (`internal/release`).
+- `Store.CompleteRead`, so read-only transactions do not extend a pin.
+- Demo of a stale read during a lag spike (`test/demo/run.sh`).
+- Concurrency test for first-write ownership.
+
+### Changed
+- Use cases rewritten around concrete failures, with the evidence for each.
+- Documented that a continuously busy tenant may never be released.
+
+## 0.1.0 - 2026-12-05
+### Added
+- In-memory pin store with in-flight tracking and LSN-based release.
+- Percentage ramp assignment per tenant.
+- PostgreSQL LSN parsing.
+- Bidirectional logical replication test on PostgreSQL 18.
+- `walpin -version`.
+- Design, use-case and example documentation.
