@@ -176,25 +176,24 @@ write. Work that writes no WAL (temporary tables) is invisible; it is not
 replicated either.
 
 ## Cost
-Measured on 0.20.1 on a busy 4-core development host: the same insert
-transaction sent straight to blue, through the proxy for one tenant, and through
-the proxy for four tenants, all at once. Median latency in milliseconds over 16
-runs, at the offered rate per variant:
+Measured on 0.28.0 on a busy 4-core development host, with the SQLite pin store:
+the same insert transaction sent straight to blue, through the proxy for one
+tenant, and through the proxy for four tenants, all at once. Median latency in
+milliseconds over 16 runs, at the offered rate per variant:
 
 | Offered | Direct | Proxy, 1 tenant | Proxy, 4 tenants |
 |---|---|---|---|
-| 10 tps | 3.3 | 13.0 | 13.0 |
-| 25 tps | 4.1 | 16.3 | 16.8 |
-| 50 tps | 11.2 | 32.2 | 37.9 |
+| 10 tps | 3.2 | 13.5 | 13.0 |
+| 25 tps | 5.3 | 19.9 | 18.8 |
+| 50 tps | 17.5 | 52.6 | 57.5 |
 
-Read this as "the proxy adds roughly 10 ms per transaction at 10 to 25 tps, and
-20 ms or more at 50 tps", not as precise figures. The host was far from quiet,
-and single runs at 50 tps ranged from 9 to 71 ms.
+Read this as "the proxy adds roughly 10 to 14 ms per transaction at 10 to 25 tps,
+and 35 ms or more at 50 tps", not as precise figures. The host was not quiet, and
+at 50 tps it was saturating: even direct transactions slowed.
 
-0.19.1, measured alternately with it, was within the spread at 10 and 25 tps. At
-50 tps it added about 18 ms against 21 to 27 ms for 0.20.1; the noise is too large
-to say whether the connection record and clean-up added in 0.20 cost that
-difference.
+0.20.1, measured alternately with it, added less: about 8.5, 12.5 and 29 ms for
+one tenant at 10, 25 and 50 tps. The cause of the difference has not been
+investigated. The PostgreSQL pin store was not measured this way.
 
 Each transaction costs the proxy the guard and WAL-count statements at both ends,
 the clean-up of the connection, two durable writes to the pin store (shared

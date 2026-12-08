@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.28.1 - 2026-12-08
+### Changed
+- Documentation: proxy latency measured again. 0.28.0 adds more than 0.20.1 did.
+
 ## 0.28.0 - 2026-12-08
 ### Added
 - `walpin status` shows when each proxy's oldest transaction in flight began.
