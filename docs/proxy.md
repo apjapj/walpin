@@ -60,8 +60,9 @@ walpin proxy -store /var/lib/walpin/pins.db -tenants acme,globex \
    more; what is left is cleared by the reaper.
 
 Autocommit statements are transactions of one statement. Prepared statements,
-cancel and the extended protocol are handled by the library; the test covers
-both the simple and extended protocols.
+cancel and the extended protocol are handled by the library; the tests cover
+both the simple and extended protocols, with pgx and with pgJDBC
+(`test/drivers/run.sh`).
 
 ## Logins and TLS
 `-auth-file` uses [PgBouncer's auth_file format](https://www.pgbouncer.org/config.html#authentication-file-format),
@@ -209,6 +210,22 @@ transaction left behind (tested in `test/proxy/session_test.go`):
 | `LISTEN` | Dropped after the transaction: notifications do not arrive. A notification delivered during one ends the session |
 
 An autocommit statement is a transaction of its own.
+
+### Settings that are silently ignored
+Nothing below raises an error, so check your application for them. Seen with
+pgJDBC 42.7.15 (`test/drivers/run.sh`):
+
+| An application does | It gets |
+|---|---|
+| `setTransactionIsolation(...)` | **The server's default level**, for example read committed instead of serializable |
+| `setSchema(...)` | The default `search_path` |
+| `currentSchema=` or `options=-c ...` in the URL | Not applied: PG Proxy does not forward client startup settings |
+| `ApplicationName=` in the URL | An empty `application_name` |
+
+`setReadOnly(true)` does work with autocommit off. Instead of the others, set
+them inside each transaction: `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE` as
+its first statement, and `SET LOCAL` for the rest. Other drivers and frameworks
+that set these per session are affected in the same way.
 
 **What is still shared:** the wire protocol's prepared statements stay on the
 server connection, and another client can read their SQL text in

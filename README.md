@@ -4,7 +4,7 @@
 
 LSN-released database pins for gradual PostgreSQL migrations and blue/green splits.
 
-**Version 0.22.2. Working proxy with the dead-proxy guard, SCRAM login and TLS. Early: not for production.**
+**Version 0.22.3. Working proxy with the dead-proxy guard, SCRAM login and TLS. Early: not for production.**
 
 ## The problem
 With two writable clusters replicating to each other, moving a tenant before its
@@ -137,6 +137,8 @@ that user.
 To keep Go and PostgreSQL tools off the host, use
 `dev/run.sh go test ./...`. It needs only Docker with Compose. See
 [development](docs/development.md).
+
+`test/drivers/run.sh` runs pgJDBC through the proxy; it also needs curl.
 
 ## Optional: PgBouncer
 walpin works without it. With `walpin proxy`, PgBouncer may sit **in front of**

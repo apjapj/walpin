@@ -1,0 +1,12 @@
+# Overlay: driver containers that share the dev container's network, so they
+# reach the proxy on its loopback address. No published ports.
+services:
+  jdbc:
+    image: eclipse-temurin:21-jdk
+    network_mode: "service:dev"
+    user: "${WALPIN_UID:-1000}:${WALPIN_GID:-1000}"
+    environment: {HOME: /tmp}
+    volumes: ["../..:/src:ro"]
+    working_dir: /src
+    command: ["sleep", "infinity"]
+    depends_on: [dev]

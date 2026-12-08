@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.22.3 - 2026-12-08
+### Added
+- A pgJDBC test of the proxy, `test/drivers/run.sh`.
+### Fixed
+- Documentation: isolation level, schema and startup settings made by a client
+  are silently ignored; `docs/proxy.md` now says so and what to do instead.
+
 ## 0.22.2 - 2026-12-07
 ### Changed
 - A unit test uses a documentation address as its example listen address.
