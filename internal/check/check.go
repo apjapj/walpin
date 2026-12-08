@@ -68,11 +68,11 @@ func Cluster(ctx context.Context, cl pin.Cluster, q Querier, slot string) []Resu
 
 	// Version: logical replication with origin filtering needs 16; read
 	// detection in the proxy needs 18.
+	var num int
 	if v, err := column("SELECT current_setting('server_version_num')"); err != nil {
 		add(Fail, "cannot query the cluster: %v", err)
 		return out
 	} else {
-		var num int
 		fmt.Sscan(v[0], &num)
 		switch {
 		case num < 160000:
@@ -151,23 +151,26 @@ func Cluster(ctx context.Context, cl pin.Cluster, q Querier, slot string) []Resu
 
 	// This cluster subscribes to the other. Without origin = none a change
 	// would bounce between them for ever.
-	subs, err := column(`SELECT subname || ' ' || suborigin || ' ' || subenabled::text FROM pg_subscription
+	// Before 16 there is no origin to read; the version line has said why.
+	if num >= 160000 {
+		subs, err := column(`SELECT subname || ' ' || suborigin || ' ' || subenabled::text FROM pg_subscription
 		WHERE subdbid = (SELECT oid FROM pg_database WHERE datname = current_database()) ORDER BY 1`)
-	switch {
-	case err != nil:
-		add(Fail, "subscriptions: %v", err)
-	case len(subs) == 0:
-		add(Fail, "no subscription: this cluster does not receive the other's changes")
-	default:
-		for _, s := range subs {
-			f := strings.Fields(s)
-			switch {
-			case f[1] != "none":
-				add(Fail, "subscription %s has origin = %s; must be none, or changes loop between the clusters", f[0], f[1])
-			case f[2] != "true":
-				add(Warn, "subscription %s is disabled: the other cluster's changes do not arrive", f[0])
-			default:
-				add(OK, "subscription %s: origin = none, enabled", f[0])
+		switch {
+		case err != nil:
+			add(Fail, "subscriptions: %v", err)
+		case len(subs) == 0:
+			add(Fail, "no subscription: this cluster does not receive the other's changes")
+		default:
+			for _, s := range subs {
+				f := strings.Fields(s)
+				switch {
+				case f[1] != "none":
+					add(Fail, "subscription %s has origin = %s; must be none, or changes loop between the clusters", f[0], f[1])
+				case f[2] != "true":
+					add(Warn, "subscription %s is disabled: the other cluster's changes do not arrive", f[0])
+				default:
+					add(OK, "subscription %s: origin = none, enabled", f[0])
+				}
 			}
 		}
 	}

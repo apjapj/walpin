@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.25.1 - 2026-12-08
+### Fixed
+- `walpin check` below PostgreSQL 16 no longer adds a raw SQL error about
+  subscriptions to its "too old" finding.
+### Added
+- Documentation of a migration test from PostgreSQL 16 to 18.
+
 ## 0.25.0 - 2026-12-08
 ### Added
 - The proxy rereads `-auth-file` on `SIGHUP`.

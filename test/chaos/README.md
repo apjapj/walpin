@@ -13,6 +13,13 @@ binaries. They take about 30 seconds.
 - **Two proxies that disagree.** One proxy at 0% and one at 100% share a store.
   The first writer of a tenant decides where it lives, and the other proxy follows.
 
+## Different versions on each side
+Every run in CI uses the same version for both clusters. The chaos and runner
+tests were also run once with PostgreSQL 16.15 as blue and 18.7 as green: all
+passed, with no stale read (control run without pins: 139 stale reads). Two
+tests of read detection in `test/proxy` fail on such a pair, as they do on 16:
+it needs 18. The demo, replication and PgBouncer tests were not run on it.
+
 Not covered: a pin store outage, and a crash between commit and pin update (the
 killed-proxy case is in `test/proxy`). Workers pause between statements, because
 a tenant that never pauses never reaches a moment where a pin can be released.
