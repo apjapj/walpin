@@ -243,6 +243,19 @@ func Run(t *testing.T, f Factory) {
 			}
 		}
 		condemned()
+		if in, ok := h.b.(pin.Inspector); ok {
+			began := h.c.Now()
+			h.c.Add(time.Second)
+			snap, err := in.Snapshot(h.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, holder := range snap.Holders {
+				if !holder.OldestBegan.Equal(began) {
+					t.Fatalf("holder %s: oldest began %v, want %v", holder.ID, holder.OldestBegan, began)
+				}
+			}
+		}
 		if _, err := h.b.Reap(h.ctx, h.a.Holder(), nil); !errors.Is(err, pin.ErrNotCondemned) {
 			t.Fatalf("reaped a live holder: %v", err)
 		}

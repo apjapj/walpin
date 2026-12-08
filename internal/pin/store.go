@@ -169,6 +169,8 @@ type HolderInfo struct {
 	Condemned bool
 	Reaped    bool
 	InFlight  int
+	// OldestBegan is when the oldest transaction still in flight began, or zero.
+	OldestBegan time.Time
 }
 
 // Snapshot is a read of everything in a store, for operators.

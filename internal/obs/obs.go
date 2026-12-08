@@ -220,6 +220,24 @@ func (s Source) WriteMetrics(ctx context.Context, w io.Writer) error {
 	if st != nil {
 		st.writeMetrics(w)
 	}
+	// A proxy that is stuck, hung or condemned, shows as a transaction that only
+	// gets older.
+	age := map[string]float64{"live": 0, "condemned": 0}
+	for _, h := range snap.Holders {
+		if h.OldestBegan.IsZero() {
+			continue
+		}
+		state := "live"
+		if h.Condemned {
+			state = "condemned"
+		}
+		age[state] = max(age[state], t.Sub(h.OldestBegan).Seconds())
+	}
+	fmt.Fprintln(w, "# HELP walpin_oldest_transaction_age_seconds Age of the oldest transaction in flight, by the state of its proxy.")
+	fmt.Fprintln(w, "# TYPE walpin_oldest_transaction_age_seconds gauge")
+	for _, state := range []string{"condemned", "live"} {
+		fmt.Fprintf(w, "walpin_oldest_transaction_age_seconds{state=%q} %.3f\n", state, age[state])
+	}
 	if s.Extra != nil {
 		s.Extra(w)
 	}

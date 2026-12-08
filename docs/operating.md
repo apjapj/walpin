@@ -34,7 +34,8 @@ With the PostgreSQL store, use `-store-dsn` or `WALPIN_STORE_DSN` instead of
 Lists every pinned tenant with its owner, last write, transactions in flight and,
 when given the connection strings, how many bytes of WAL the other cluster still
 has to confirm, and what each pin is waiting for. It also lists the proxies that
-registered, whether each is live, expired or condemned. It reads the store and
+registered, whether each is live, expired or condemned, and when the oldest
+transaction each still has in flight began. It reads the store and
 never changes it, so it is safe to run while the proxy and runner are up.
 
 With the PostgreSQL store it also names the store server's system identifier and
@@ -77,6 +78,7 @@ or a private network. Metrics are aggregates; no tenant is named.
 | `walpin_oldest_pin_write_age_seconds{owner}` | Age of the oldest last write |
 | `walpin_store_timeline` | PostgreSQL store only: timeline of the server reached |
 | `walpin_store_accepted{cluster}` | The runner only: 0 if that cluster does not run the store's transactions |
+| `walpin_oldest_transaction_age_seconds{state}` | Oldest transaction in flight, of `live` and of `condemned` proxies |
 | `walpin_holders{state}` | Proxies: live, expired (lease lapsed, not yet condemned), condemned |
 | `walpin_release_wait_bytes{owner}` | The runner only: WAL the slowest pin waits for |
 | `walpin_slot_readable{owner}` | The runner only: could the slot be read |
@@ -92,7 +94,8 @@ Worth alerting on: `walpin_release_wait_bytes` or `walpin_oldest_pin_write_age_s
 growing for a long time (replication is stuck, or a tenant never goes quiet),
 `walpin_holders{state="expired"}` or `"condemned"` above zero for more than a
 minute (a proxy died and the runner is not reaping), and
-`walpin_slot_readable == 0`, and `walpin_store_accepted == 0` for more than a
+`walpin_slot_readable == 0`, a `walpin_oldest_transaction_age_seconds` far above
+your longest expected transaction (a hung proxy, or a long transaction), and `walpin_store_accepted == 0` for more than a
 few seconds.
 
 ## What the tests establish

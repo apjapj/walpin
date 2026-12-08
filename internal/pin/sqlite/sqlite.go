@@ -576,7 +576,8 @@ func (s *Store) Snapshot(ctx context.Context) (snap pin.Snapshot, err error) {
 		return snap, err
 	}
 	hrows, err := tx.QueryContext(ctx, `SELECT h.id, h.until, h.condemned, h.reaped,
-		(SELECT count(*) FROM txns t WHERE t.holder = h.id) FROM holders h ORDER BY h.until DESC`)
+		(SELECT count(*) FROM txns t WHERE t.holder = h.id),
+		(SELECT coalesce(min(started), 0) FROM txns t WHERE t.holder = h.id) FROM holders h ORDER BY h.until DESC`)
 	if err != nil {
 		return snap, err
 	}
@@ -584,11 +585,14 @@ func (s *Store) Snapshot(ctx context.Context) (snap pin.Snapshot, err error) {
 	for hrows.Next() {
 		var h pin.HolderInfo
 		var id string
-		var until int64
-		if err := hrows.Scan(&id, &until, &h.Condemned, &h.Reaped, &h.InFlight); err != nil {
+		var until, began int64
+		if err := hrows.Scan(&id, &until, &h.Condemned, &h.Reaped, &h.InFlight, &began); err != nil {
 			return snap, err
 		}
 		h.ID, h.Until = pin.HolderID(id), time.Unix(0, until)
+		if began != 0 {
+			h.OldestBegan = time.Unix(0, began)
+		}
 		snap.Holders = append(snap.Holders, h)
 	}
 	return snap, hrows.Err()

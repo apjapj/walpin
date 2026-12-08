@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.28.0 - 2026-12-08
+### Added
+- `walpin status` shows when each proxy's oldest transaction in flight began.
+- Metric `walpin_oldest_transaction_age_seconds`, to spot a hung proxy.
+- Results of a long transaction across a store failover, in docs/pin-store.md.
+
 ## 0.27.0 - 2026-12-08
 ### Added
 - `walpin status` shows the PostgreSQL pin store's system and timeline and how

@@ -169,8 +169,17 @@ Two runs of each version:
 
 The restarted proxy that reached the old primary was refused and exited each time
 it was restarted, so its clients failed until they used the other proxy. All
-servers were containers on one host. Managed services, failover tools, long
-transactions across a failover and heavier load were not tried.
+servers were containers on one host. Long
+transactions across a failover were not part of those runs, and neither managed
+services, failover tools nor heavier load were tried.
+
+**A long transaction across a failover** holds up everyone. In the same setup,
+without the returning old primary, one transaction of 25 seconds began 8 seconds
+before the standby was promoted. In two runs no write succeeded for about 19
+seconds, until it had ended, against about 3 seconds without it. No read was
+stale and the transaction committed. `walpin status` showed one cluster `waiting
+for older connections (1)`. If your applications run long transactions, expect a
+store failover to take as long as the longest of them.
 
 **Cost.** `BenchmarkBeginComplete` with the server in a container on the same
 host took 1.6 to 1.7 ms per begin and completion pair, against 2.0 ms for

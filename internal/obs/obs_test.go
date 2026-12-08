@@ -55,6 +55,7 @@ func TestMetrics(t *testing.T) {
 		`walpin_holders{state="live"} 1`,
 		`walpin_holders{state="expired"} 1`,
 		`walpin_holders{state="condemned"} 1`,
+		`walpin_oldest_transaction_age_seconds{state="live"} 0.000`,
 		`extra_line 1`,
 	} {
 		if !strings.Contains(got, want+"\n") {

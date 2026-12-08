@@ -97,6 +97,11 @@ So set `tcp_user_timeout` as well as the keepalives on both clusters; keepalives
 alone were not enough. The values above are test values. Nothing times out a hung
 proxy, whose connections still answer.
 
+**Spotting one.** `walpin status` shows when each proxy's oldest transaction in
+flight began, and `walpin_oldest_transaction_age_seconds` gives the age. A proxy
+that is hung but still renews its lease stays `live` while that age grows. A long
+transaction looks the same, so walpin reports and does not act.
+
 To recover by hand, stop the proxy process if you can. Otherwise terminate its
 backends on **both** clusters, once you are sure it will not come back to finish
 anything that matters; their open transactions are rolled back. `<holder>` is in
