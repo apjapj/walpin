@@ -4,7 +4,7 @@
 
 LSN-released database pins for gradual PostgreSQL migrations and blue/green splits.
 
-**Version 0.26.0. Working proxy with the dead-proxy guard, SCRAM login and TLS. Early: not for production.**
+**Version 0.27.0. Working proxy with the dead-proxy guard, SCRAM login and TLS. Early: not for production.**
 
 ## The problem
 With two writable clusters replicating to each other, moving a tenant before its
@@ -53,7 +53,7 @@ writes. The two have not been tested against each other.
 | Stale-read and lag demo | Working |
 | Replication assumption test | Working |
 | Automatic draining of busy tenants (`walpin run -drain-after`) | Working |
-| Multi-host pin store (PostgreSQL) | New; run across hosts, one synchronous failover tested; out-of-date server refusal tried once |
+| Multi-host pin store (PostgreSQL) | New; run across hosts, one synchronous failover tested; out-of-date server refusal tried under load, on one host |
 | Preflight check, status command, Prometheus metrics | Working; see [operating](docs/operating.md) |
 | Chaos tests: a full migration under load with stalls | Working |
 | Routing proxy (`walpin proxy`) | Pins, routes per transaction, guarded against dying, SCRAM login and TLS; see [proxy](docs/proxy.md) |

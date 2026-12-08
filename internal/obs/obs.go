@@ -19,6 +19,62 @@ type Positions interface {
 	Confirmed(ctx context.Context, owner pin.Cluster) (pin.LSN, error)
 }
 
+// StoreRecords reads what each cluster has recorded about the pin store.
+type StoreRecords interface {
+	StoreRecord(ctx context.Context, cluster pin.Cluster, timeline int32) (pin.StoreRecord, error)
+}
+
+// StoreStatus is the pin store's epoch and how each cluster treats it.
+type StoreStatus struct {
+	Epoch pin.Epoch
+	// Records and Errs are empty without connection strings.
+	Records map[pin.Cluster]pin.StoreRecord
+	Errs    map[pin.Cluster]error
+}
+
+// ReadStore returns nil for a store that has no epoch, such as SQLite.
+func ReadStore(ctx context.Context, store, clusters any) (*StoreStatus, error) {
+	es, ok := store.(pin.Epochal)
+	if !ok {
+		return nil, nil
+	}
+	e, err := es.Epoch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := &StoreStatus{Epoch: e, Records: map[pin.Cluster]pin.StoreRecord{}, Errs: map[pin.Cluster]error{}}
+	if r, ok := clusters.(StoreRecords); ok {
+		for _, c := range []pin.Cluster{pin.Blue, pin.Green} {
+			if rec, err := r.StoreRecord(ctx, c, e.Timeline); err != nil {
+				out.Errs[c] = err
+			} else {
+				out.Records[c] = rec
+			}
+		}
+	}
+	return out, nil
+}
+
+func (s *StoreStatus) writeMetrics(w io.Writer) {
+	fmt.Fprintln(w, "# HELP walpin_store_timeline Timeline of the PostgreSQL pin store server reached.")
+	fmt.Fprintln(w, "# TYPE walpin_store_timeline gauge")
+	fmt.Fprintf(w, "walpin_store_timeline %d\n", s.Epoch.Timeline)
+	if len(s.Records)+len(s.Errs) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "# HELP walpin_store_accepted Whether a cluster runs transactions of that server. 1 also before anything is recorded.")
+	fmt.Fprintln(w, "# TYPE walpin_store_accepted gauge")
+	for _, c := range []pin.Cluster{pin.Blue, pin.Green} {
+		v := 0
+		if r, ok := s.Records[c]; ok {
+			if state := r.State(s.Epoch); state == "current" || !r.Recorded {
+				v = 1
+			}
+		}
+		fmt.Fprintf(w, "walpin_store_accepted{cluster=%q} %d\n", c, v)
+	}
+}
+
 // Source is what the metrics are computed from. Positions may be nil.
 type Source struct {
 	// Ready says why this process should get no new work, or nil if it may.
@@ -157,6 +213,13 @@ func (s Source) WriteMetrics(ctx context.Context, w io.Writer) error {
 	fmt.Fprintf(w, "walpin_holders{state=\"live\"} %d\n", live)
 	fmt.Fprintf(w, "walpin_holders{state=\"expired\"} %d\n", expired)
 	fmt.Fprintf(w, "walpin_holders{state=\"condemned\"} %d\n", condemned)
+	st, err := ReadStore(ctx, s.Store, s.Positions)
+	if err != nil {
+		return err
+	}
+	if st != nil {
+		st.writeMetrics(w)
+	}
 	if s.Extra != nil {
 		s.Extra(w)
 	}

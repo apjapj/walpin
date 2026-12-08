@@ -84,6 +84,20 @@ func TestStaleStoreIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	state := func(c pin.Cluster, timeline int32) string {
+		r, err := e.c.StoreRecord(e.ctx, c, timeline)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.State(pin.Epoch{System: "42", Timeline: timeline})
+	}
+	if s := state(pin.Blue, 1); s != "current" {
+		t.Fatalf("state after the first record: %s", s)
+	}
+	if s := state(pin.Blue, 2); s != "waiting for older connections (1)" {
+		t.Fatalf("state with an old transaction open: %s", s)
+	}
+
 	// Failover. Until the runner has recorded it, the new store runs nothing.
 	current.timeline.Store(2)
 	if _, err := a.Exec(e.ctx, "SELECT 1"); err == nil {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.27.0 - 2026-12-08
+### Added
+- `walpin status` shows the PostgreSQL pin store's system and timeline and how
+  each cluster treats it.
+- Metrics `walpin_store_timeline` and `walpin_store_accepted`.
+- Results of a store failover under load, in docs/pin-store.md.
+
 ## 0.26.0 - 2026-12-08
 ### Added
 - With a PostgreSQL pin store, an out-of-date server, such as a returned old

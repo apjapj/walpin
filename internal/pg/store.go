@@ -53,3 +53,21 @@ func (c *Clusters) RecordStore(ctx context.Context, e pin.Epoch) error {
 	}
 	return errors.Join(errs...)
 }
+
+// StoreRecord reads what a cluster has recorded about the pin store, and how
+// many connections are still entered under a timeline lower than the one given.
+func (c *Clusters) StoreRecord(ctx context.Context, cluster pin.Cluster, timeline int32) (pin.StoreRecord, error) {
+	r := pin.StoreRecord{Recorded: true}
+	p := c.pools[cluster]
+	err := p.QueryRow(ctx, "SELECT system, claimed, settled FROM walpin.store").Scan(&r.System, &r.Claimed, &r.Settled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return pin.StoreRecord{}, nil
+	}
+	if err != nil {
+		return pin.StoreRecord{}, err
+	}
+	err = p.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted
+		AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+		AND classid = 2002873457 AND objid::bigint < $1`, int64(timeline)).Scan(&r.Older)
+	return r, err
+}

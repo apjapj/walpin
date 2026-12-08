@@ -64,6 +64,9 @@ func TestSharedPostgresStore(t *testing.T) {
 	if s := walpin("status"); !strings.Contains(s, "acme") || !strings.Contains(s, "blue") {
 		t.Fatalf("status:\n%s", s)
 	}
+	if s := walpin("status", "-blue", blueDSN, "-green", greenDSN); !strings.Contains(s, "Pin store: system ") || !strings.Contains(s, "blue: ") {
+		t.Fatalf("status without the store's record:\n%s", s)
+	}
 	run := append([]string{"run", "-once"}, "-blue", blueDSN, "-green", greenDSN)
 	if s := walpin(run...); !strings.Contains(s, "released 0 pins") {
 		t.Fatalf("released before replication caught up:\n%s", s)

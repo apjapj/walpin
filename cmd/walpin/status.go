@@ -66,10 +66,16 @@ func statusCmd(args []string) int {
 		pos = c
 	}
 	confirmed, errs := obs.Confirmed(ctx, pos)
+	st, err := obs.ReadStore(ctx, s, pos)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "walpin status:", err)
+		return 1
+	}
 	if *asJSON {
-		return printJSON(os.Stdout, snap, confirmed, errs, time.Now())
+		return printJSON(os.Stdout, snap, st, confirmed, errs, time.Now())
 	}
 	printStatus(os.Stdout, snap, confirmed, errs, pos != nil, time.Now())
+	printStore(os.Stdout, st)
 	if *tenant != "" && len(snap.Pins) == 0 {
 		// The store holds pins, not the tenant list, so a typo looks the same.
 		fmt.Printf("\n%q has no pin: if the proxies serve it, its next transaction goes where the ramp says.\n", *tenant)
@@ -86,6 +92,35 @@ func onlyTenant(pins []pin.PinInfo, tenant string) []pin.PinInfo {
 	return nil
 }
 
+// printStore says which pin store server this is and how the clusters treat it.
+func printStore(w io.Writer, st *obs.StoreStatus) {
+	if st == nil {
+		return
+	}
+	fmt.Fprintf(w, "\nPin store: system %s, timeline %d\n", st.Epoch.System, st.Epoch.Timeline)
+	for _, c := range []pin.Cluster{pin.Blue, pin.Green} {
+		if err := st.Errs[c]; err != nil {
+			fmt.Fprintf(w, "  %s: cannot read: %v\n", c, err)
+		} else if r, ok := st.Records[c]; ok {
+			fmt.Fprintf(w, "  %s: %s\n", c, r.State(st.Epoch))
+		}
+	}
+}
+
+func jsonStore(st *obs.StoreStatus) map[string]any {
+	if st == nil {
+		return nil
+	}
+	clusters := map[string]string{}
+	for c, r := range st.Records {
+		clusters[string(c)] = r.State(st.Epoch)
+	}
+	for c, err := range st.Errs {
+		clusters[string(c)] = "unreadable: " + err.Error()
+	}
+	return map[string]any{"system": st.Epoch.System, "timeline": st.Epoch.Timeline, "clusters": clusters}
+}
+
 type jsonPin struct {
 	Tenant        string   `json:"tenant"`
 	Owner         string   `json:"owner"`
@@ -96,12 +131,13 @@ type jsonPin struct {
 	State         string   `json:"state"`
 }
 
-func printJSON(w io.Writer, snap pin.Snapshot, confirmed map[pin.Cluster]pin.LSN, errs map[pin.Cluster]error, now time.Time) int {
+func printJSON(w io.Writer, snap pin.Snapshot, st *obs.StoreStatus, confirmed map[pin.Cluster]pin.LSN, errs map[pin.Cluster]error, now time.Time) int {
 	out := struct {
 		Pins    []jsonPin         `json:"pins"`
 		Slots   map[string]string `json:"confirmed,omitempty"`
 		Holders []map[string]any  `json:"holders"`
-	}{Pins: []jsonPin{}, Holders: []map[string]any{}}
+		Store   map[string]any    `json:"store,omitempty"`
+	}{Pins: []jsonPin{}, Holders: []map[string]any{}, Store: jsonStore(st)}
 	if len(confirmed) > 0 || len(errs) > 0 {
 		out.Slots = map[string]string{}
 		for c, v := range confirmed {

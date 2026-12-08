@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -119,6 +120,32 @@ type Epochal interface {
 	BeginEpoch(ctx context.Context, tenant string, preferred Cluster) (Cluster, Token, Epoch, error)
 	// Epoch returns the epoch of the server a call reaches now.
 	Epoch(ctx context.Context) (Epoch, error)
+}
+
+// StoreRecord is what one cluster has recorded about the pin store.
+type StoreRecord struct {
+	// Recorded is false until a runner has recorded a store.
+	Recorded         bool
+	System           string
+	Claimed, Settled int32
+	// Older counts connections still entered under a timeline lower than the
+	// one asked about.
+	Older int
+}
+
+// State says in a few words how a cluster treats transactions of epoch e.
+func (r StoreRecord) State(e Epoch) string {
+	switch {
+	case !r.Recorded:
+		return "not recorded yet"
+	case r.System != e.System || e.Timeline < r.Claimed:
+		return "out of date, refused"
+	case e.Timeline <= r.Settled:
+		return "current"
+	case r.Older > 0:
+		return fmt.Sprintf("waiting for older connections (%d)", r.Older)
+	}
+	return "waiting for the runner"
 }
 
 // PinInfo describes one pinned tenant.

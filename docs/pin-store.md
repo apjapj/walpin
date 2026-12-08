@@ -154,8 +154,23 @@ older version is not checked.
 **Tested:** on PostgreSQL 18, one run with a streaming standby promoted by
 `pg_promote()`. The proxy kept running across the failover. When the old primary
 came back, a new proxy that reached it was refused and exited, a new runner did
-nothing, and no refused write reached either cluster. Managed services, failover
-tools and a failover under load were not tried.
+nothing, and no refused write reached either cluster.
+
+**Under load:** 12 tenants on two proxies, about 130 writes a second, moving
+between the clusters while replication stalled at intervals, with a synchronous
+store standby. The primary was killed, the standby promoted 3 seconds later, and
+later the old primary came back accepting writes and one proxy was restarted.
+Two runs of each version:
+
+| Version | Stale reads | Time without a successful write |
+|---|---|---|
+| 0.25.1 | 4 and 10 | About 2 to 4 seconds, during the failover |
+| 0.26.0 or later | 0 and 0 | About 3 seconds, during the failover |
+
+The restarted proxy that reached the old primary was refused and exited each time
+it was restarted, so its clients failed until they used the other proxy. All
+servers were containers on one host. Managed services, failover tools, long
+transactions across a failover and heavier load were not tried.
 
 **Cost.** `BenchmarkBeginComplete` with the server in a container on the same
 host took 1.6 to 1.7 ms per begin and completion pair, against 2.0 ms for
