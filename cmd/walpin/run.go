@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -43,7 +44,7 @@ func run(args []string) int {
 	greenSlot := fs.String("green-slot", "from_green", "slot on green used by blue's subscription")
 	lockTimeout := fs.Duration("lock-timeout", 2*time.Second, "how long a fence waits for a holder's transactions")
 	once := fs.Bool("once", false, "run one pass, then exit with status 1 if it failed")
-	metrics := fs.String("metrics-listen", "", "host:port to serve Prometheus metrics on at /metrics; no authentication, so keep it private")
+	metrics := fs.String("metrics-listen", "", "host:port to serve /metrics, /healthz and /readyz on; no authentication, so keep it private")
 	drainAfter := fs.Duration("drain-after", 0, "drain a tenant whose pin has stayed this long though the ramp wants it elsewhere; 0 turns draining off")
 	drainTimeout := fs.Duration("drain-timeout", 10*time.Second, "longest a drain may hold a tenant's new transactions")
 	drainMax := fs.Int("drain-max", 1, "tenants that may drain at once")
@@ -215,9 +216,10 @@ func proxyCmd(args []string) int {
 	authFile := fs.String("auth-file", envOr("WALPIN_AUTH_FILE", ""), "users in PgBouncer's auth_file format (env WALPIN_AUTH_FILE)")
 	tlsCert := fs.String("tls-cert-file", "", "server certificate (PEM); with -tls-key-file, makes TLS mandatory")
 	tlsKey := fs.String("tls-key-file", "", "server private key (PEM)")
-	metrics := fs.String("metrics-listen", "", "host:port to serve Prometheus metrics on at /metrics; no authentication, so keep it private")
+	metrics := fs.String("metrics-listen", "", "host:port to serve /metrics, /healthz and /readyz on; no authentication, so keep it private")
 	shutdownTimeout := fs.Duration("shutdown-timeout", 30*time.Second, "on SIGTERM, how long transactions in flight may finish before the proxy exits anyway")
 	lease := fs.Duration("lease-ttl", 10*time.Second, "how long a heartbeat keeps this proxy alive; after that the runner reaps it")
+	allowIgnored := fs.Bool("allow-ignored-settings", false, "let in clients that ask for connection settings the proxy cannot apply, with a warning, instead of refusing them")
 	fs.Parse(args)
 	if *blue == "" {
 		*blue = os.Getenv("WALPIN_BLUE")
@@ -293,13 +295,26 @@ func proxyCmd(args []string) int {
 		Tenants:   strings.Split(*tenants, ","),
 		Preferred: func(t string) pin.Cluster { return rmp.Preferred(*migration, t) },
 		Logf:      log.Printf,
+
+		AllowIgnoredSettings: *allowIgnored,
 	})
 	if err != nil {
 		log.Printf("walpin proxy: %v", err)
 		return 1
 	}
 	if *metrics != "" {
-		src := obs.Source{Store: s, Extra: func(w io.Writer) {
+		ready := func() error {
+			select {
+			case <-p.Fenced():
+				return errors.New("fenced")
+			default:
+			}
+			if ctx.Err() != nil {
+				return errors.New("shutting down")
+			}
+			return nil
+		}
+		src := obs.Source{Store: s, Ready: ready, Extra: func(w io.Writer) {
 			p.WriteMetrics(w)
 			fmt.Fprintln(w, "# HELP walpin_ramp_percent Share of unpinned tenants sent to green.")
 			fmt.Fprintln(w, "# TYPE walpin_ramp_percent gauge")
@@ -308,7 +323,11 @@ func proxyCmd(args []string) int {
 			fmt.Fprintln(w, "# TYPE walpin_ramp_overrides gauge")
 			fmt.Fprintf(w, "walpin_ramp_overrides %d\n", len(rmp.Get().Overrides))
 		}}
-		addr, err := obs.Serve(ctx, *metrics, src.Handler())
+		// Not ctx: /readyz must still answer, with "no", while transactions
+		// finish after a signal.
+		serving, done := context.WithCancel(context.Background())
+		defer done()
+		addr, err := obs.Serve(serving, *metrics, src.Handler())
 		if err != nil {
 			log.Printf("walpin proxy: metrics: %v", err)
 			p.Close()

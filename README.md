@@ -4,7 +4,7 @@
 
 LSN-released database pins for gradual PostgreSQL migrations and blue/green splits.
 
-**Version 0.22.3. Working proxy with the dead-proxy guard, SCRAM login and TLS. Early: not for production.**
+**Version 0.24.0. Working proxy with the dead-proxy guard, SCRAM login and TLS. Early: not for production.**
 
 ## The problem
 With two writable clusters replicating to each other, moving a tenant before its

@@ -4,6 +4,7 @@ package proxy_test
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"syscall"
 	"testing"
@@ -24,9 +25,9 @@ func exited(p *proc) <-chan error {
 // refuses nothing it has already accepted, and leaves no record behind.
 func TestShutdownFinishesTransactionsInFlight(t *testing.T) {
 	e := setup(t)
-	const addr = "127.0.0.1:16444"
+	const addr, health = "127.0.0.1:16444", "127.0.0.1:16446"
 	p := start(t, "proxy", "-store", e.path, "-blue", blueDSN, "-green", greenDSN, "-tenants", "acme,globex",
-		"-listen", addr, "-lease-ttl", "5s", "-shutdown-timeout", "20s")
+		"-listen", addr, "-lease-ttl", "5s", "-shutdown-timeout", "20s", "-metrics-listen", health)
 	busy, idle := connectWhenUp(t, e, addr, "acme"), connectWhenUp(t, e, addr, "globex")
 	if _, err := idle.Exec(e.ctx, "SELECT 1"); err != nil {
 		t.Fatal(err)
@@ -38,11 +39,27 @@ func TestShutdownFinishesTransactionsInFlight(t *testing.T) {
 	if _, err := tx.Exec(e.ctx, "INSERT INTO customers VALUES ('shutdown1', 'before') ON CONFLICT (tenant) DO UPDATE SET address = 'before'"); err != nil {
 		t.Fatal(err)
 	}
+	probe := func(path string, want int) {
+		t.Helper()
+		r, err := http.Get("http://" + health + path)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		r.Body.Close()
+		if r.StatusCode != want {
+			t.Fatalf("%s: status %d, want %d", path, r.StatusCode, want)
+		}
+	}
+	probe("/healthz", 200)
+	probe("/readyz", 200)
 	done := exited(p)
 	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
 	p.waitLog(t, e.ctx, "shutting down")
+	// Still alive, but a load balancer should send it nothing new.
+	probe("/healthz", 200)
+	probe("/readyz", 503)
 
 	// The idle client is told to go; the proxy stays up for the open transaction.
 	_, err = idle.Exec(e.ctx, "SELECT 1")

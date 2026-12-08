@@ -3,7 +3,9 @@ package obs
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -63,5 +65,27 @@ func TestMetrics(t *testing.T) {
 		if strings.Contains(strings.ReplaceAll(got, "# HELP", ""), name) && name != "tenant" {
 			t.Errorf("metrics name a tenant: %s", name)
 		}
+	}
+}
+
+func TestHealthAndReadiness(t *testing.T) {
+	var why error
+	h := Source{Ready: func() error { return why }}.Handler()
+	status := func(path string) int {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		return w.Code
+	}
+	if status("/healthz") != 200 || status("/readyz") != 200 {
+		t.Fatal("not ready at start")
+	}
+	why = errors.New("shutting down")
+	if status("/healthz") != 200 || status("/readyz") != 503 {
+		t.Fatal("want healthy and not ready")
+	}
+	never := httptest.NewRecorder()
+	Source{}.Handler().ServeHTTP(never, httptest.NewRequest("GET", "/readyz", nil))
+	if never.Code != 200 {
+		t.Fatalf("without Ready: %d", never.Code)
 	}
 }

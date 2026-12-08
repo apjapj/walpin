@@ -17,6 +17,9 @@ dc up -d --wait
 dc exec -T dev test/drivers/start.sh
 status=0
 dc exec -T jdbc java -cp "$jar" test/drivers/jdbc/DriverTest.java || status=$?
+for name in TimeZone default_transaction_isolation search_path; do
+  dc exec -T dev grep -q "setting \"$name\"" /tmp/proxy.log || { echo "FAIL  no warning in the proxy log for $name"; status=1; }
+done
 echo "--- proxy log (last lines, ramp changes left out)"
 dc exec -T dev sh -c 'grep -v " ramp " /tmp/proxy.log | tail -25'
 exit $status

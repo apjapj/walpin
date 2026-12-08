@@ -20,6 +20,7 @@ import (
 	"github.com/DataDog/pg-proxy/pkg/server"
 	"github.com/DataDog/pg-proxy/pkg/session"
 	"github.com/DataDog/pg-proxy/pkg/topology"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/apjapj/walpin/internal/pin"
@@ -51,6 +52,9 @@ type Options struct {
 	Logf      func(format string, args ...any)
 	// MaxConns per cluster. Default 20.
 	MaxConns int32
+	// AllowIgnoredSettings lets in a client whose login settings will not take
+	// effect, with a warning, instead of refusing it.
+	AllowIgnoredSettings bool
 }
 
 // Registrar records a holder on both clusters.
@@ -158,7 +162,7 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 		StartupTimeout:             10 * time.Second,
 		MaxPendingConnections:      100,
 		Admission:                  limiter.New(limiter.Params{GlobalLimit: 1000, DefaultServiceMax: 1000}),
-		Authenticate:               authenticator(o.Users, o.Tenants, user),
+		Authenticate:               inv.checkSettings(authenticator(o.Users, o.Tenants, user), o.AllowIgnoredSettings),
 		TLSConfig:                  o.TLS,
 		RequireTLS:                 o.TLS != nil,
 		Sessions:                   p.sessions,
@@ -253,6 +257,44 @@ func checkListen(listen string, authenticated, tlsOn bool) error {
 		return errors.New("proxy: a listen address other than loopback needs TLS")
 	}
 	return nil
+}
+
+type authFunc = func(context.Context, listener.StartupRequest, listener.StartupResult[server.ResolvedStartup], protocol.Exchange) (listener.AuthenticationResult, error)
+
+// checkSettings refuses, after a successful login, a client that asked for
+// settings it would not get. The library's own errors are generic, so the
+// reason is sent to the client first.
+func (i *Inventory) checkSettings(login authFunc, allow bool) authFunc {
+	return func(ctx context.Context, r listener.StartupRequest, res listener.StartupResult[server.ResolvedStartup], ex protocol.Exchange) (listener.AuthenticationResult, error) {
+		auth, err := login(ctx, r, res, ex)
+		if err != nil {
+			return auth, err
+		}
+		refused, differs := startupProblems(r.Parameters, i.cfg.Statuses)
+		tenant := res.LogicalDatabase
+		for _, name := range differs {
+			i.ignored(atLogin, tenant, name, "differs from the server's, which applies")
+		}
+		if allow {
+			for _, name := range refused {
+				i.ignored(atLogin, tenant, name, "was sent at login and is not applied")
+			}
+			return auth, nil
+		}
+		if len(refused) == 0 {
+			return auth, nil
+		}
+		i.stats.refusedLogins.Add(1)
+		why := "walpin cannot apply these connection settings: " + quoteNames(refused)
+		if i.atLoginLog.first("refused\x00" + tenant + "\x00" + why) {
+			i.cfg.Logf("tenant %.64q: login refused: %s (logged once)", tenant, why)
+		}
+		if err := ex.Send(&pgproto3.ErrorResponse{Severity: "FATAL", SeverityUnlocalized: "FATAL", Code: "0A000",
+			Message: why, Hint: "Remove them, set them inside each transaction, or start the proxy with -allow-ignored-settings."}); err != nil {
+			return listener.AuthenticationResult{}, err
+		}
+		return listener.AuthenticationResult{}, listener.ErrAuthenticationFailed
+	}
 }
 
 // authenticator logs clients in with SCRAM against the users, or, with no

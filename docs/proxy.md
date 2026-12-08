@@ -46,6 +46,7 @@ walpin proxy -store /var/lib/walpin/pins.db -tenants acme,globex \
 | `-auth-file` | `$WALPIN_AUTH_FILE` | Client logins, see below |
 | `-tls-cert-file`, `-tls-key-file` | none | Server certificate and key (PEM). Setting them makes TLS mandatory |
 | `-lease-ttl` | 10s | How long a heartbeat keeps the proxy alive |
+| `-allow-ignored-settings` | off | Warn instead of refusing, see [settings](#settings-the-proxy-cannot-apply) |
 
 ## What it does per transaction
 1. When a transaction starts, `Begin` in the pin store: an unpinned tenant goes
@@ -211,21 +212,41 @@ transaction left behind (tested in `test/proxy/session_test.go`):
 
 An autocommit statement is a transaction of its own.
 
-### Settings that are silently ignored
-Nothing below raises an error, so check your application for them. Seen with
-pgJDBC 42.7.15 (`test/drivers/run.sh`):
+### Settings the proxy cannot apply
+A client's settings do not reach the server. Seen with pgJDBC 42.7.15
+(`test/drivers/run.sh`):
 
-| An application does | It gets |
+**Sent at login: refused** (SQLSTATE `0A000`, naming the setting), for example
+`currentSchema=` or `options=-c ...`. `-allow-ignored-settings` lets such
+clients in with a warning, and the setting is still not applied.
+
+| Sent at login | |
 |---|---|
-| `setTransactionIsolation(...)` | **The server's default level**, for example read committed instead of serializable |
-| `setSchema(...)` | The default `search_path` |
-| `currentSchema=` or `options=-c ...` in the URL | Not applied: PG Proxy does not forward client startup settings |
-| `ApplicationName=` in the URL | An empty `application_name` |
+| `user`, `database`, PG Proxy's own `pg_proxy.*` options | Accepted |
+| `client_encoding`, `DateStyle`, `IntervalStyle`, `standard_conforming_strings` | Accepted if they match blue's (`SQL_ASCII` too), else refused. Configure green the same |
+| `DateStyle` of `ISO` with another day and month order | **Accepted and not applied**, with a warning: lib/pq always sends `ISO, MDY` |
+| `extra_float_digits` of 1 or more | Accepted |
+| `application_name` | Accepted and not applied |
+| `TimeZone` | **Accepted and not applied**, with a warning if it differs: the server's zone is used in SQL |
+| Anything else | Refused |
 
-`setReadOnly(true)` does work with autocommit off. Instead of the others, set
-them inside each transaction: `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE` as
-its first statement, and `SET LOCAL` for the rest. Other drivers and frameworks
-that set these per session are affected in the same way.
+**Made after login: reset, and only reported.** The proxy cannot block the
+statement. This includes `setTransactionIsolation(...)`, after which
+transactions run at **the server's default level**, not for example
+serializable, and `setSchema(...)`. The log names each setting once per tenant,
+and `walpin_proxy_ignored_settings_total` counts it each time a connection is
+cleaned. A connection that is closed instead, for example after a failed
+cleanup, is not counted. Watch both.
+
+Only these are reported, as reading every setting cost too much: the three
+`default_transaction_*`, `search_path`, `TimeZone`, `DateStyle`,
+`IntervalStyle`, `client_encoding`, `bytea_output`, `statement_timeout`,
+`lock_timeout`, `transaction_timeout`, `idle_in_transaction_session_timeout`,
+`synchronous_commit` and `work_mem`. Others are reset without a word.
+
+Set what you need inside each transaction instead: `SET TRANSACTION ISOLATION
+LEVEL SERIALIZABLE` as its first statement, and `SET LOCAL` for the rest.
+`setReadOnly(true)` works with autocommit off.
 
 **What is still shared:** the wire protocol's prepared statements stay on the
 server connection, and another client can read their SQL text in

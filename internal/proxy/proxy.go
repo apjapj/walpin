@@ -66,6 +66,8 @@ type Inventory struct {
 	tenants map[string]bool
 	stats   stats
 	retry   *retrier
+	// What has been logged already, see onceLog.
+	atLoginLog, sessionLog onceLog
 }
 
 // Close makes a last attempt to record transactions that are still pending.
@@ -77,6 +79,10 @@ type stats struct {
 	// txns[cluster][kind]: kind 0 read, 1 write, 2 unknown (counted as a write).
 	txns        [2][3]atomic.Uint64
 	beginErrors atomic.Uint64
+	// refusedLogins counts logins turned away for their settings; ignored
+	// counts settings a client asked for and did not get, at login or later.
+	refusedLogins atomic.Uint64
+	ignored       [2]atomic.Uint64
 }
 
 func clusterIndex(c pin.Cluster) int {
@@ -98,6 +104,13 @@ func (i *Inventory) WriteMetrics(w io.Writer) {
 	fmt.Fprintln(w, "# HELP walpin_proxy_begin_errors_total Transactions refused because a pin or connection could not be taken.")
 	fmt.Fprintln(w, "# TYPE walpin_proxy_begin_errors_total counter")
 	fmt.Fprintf(w, "walpin_proxy_begin_errors_total %d\n", i.stats.beginErrors.Load())
+	fmt.Fprintln(w, "# HELP walpin_proxy_refused_logins_total Logins refused for asking for settings the proxy cannot apply.")
+	fmt.Fprintln(w, "# TYPE walpin_proxy_refused_logins_total counter")
+	fmt.Fprintf(w, "walpin_proxy_refused_logins_total %d\n", i.stats.refusedLogins.Load())
+	fmt.Fprintln(w, "# HELP walpin_proxy_ignored_settings_total Client settings that did not take effect, by when they were made.")
+	fmt.Fprintln(w, "# TYPE walpin_proxy_ignored_settings_total counter")
+	fmt.Fprintf(w, "walpin_proxy_ignored_settings_total{when=\"login\"} %d\n", i.stats.ignored[atLogin].Load())
+	fmt.Fprintf(w, "walpin_proxy_ignored_settings_total{when=\"session\"} %d\n", i.stats.ignored[inSession].Load())
 	fmt.Fprintln(w, "# HELP walpin_proxy_pending_completions Ended transactions not yet recorded in the pin store; the proxy is retrying them.")
 	fmt.Fprintln(w, "# TYPE walpin_proxy_pending_completions gauge")
 	fmt.Fprintf(w, "walpin_proxy_pending_completions %d\n", i.retry.pending.Load())
@@ -127,7 +140,7 @@ func New(cfg Config) (*Inventory, error) {
 	if cfg.RecordTimeout <= 0 {
 		cfg.RecordTimeout = 5 * time.Second
 	}
-	i := &Inventory{cfg: cfg, tenants: map[string]bool{}, retry: newRetrier()}
+	i := &Inventory{cfg: cfg, tenants: map[string]bool{}, retry: newRetrier(), atLoginLog: onceLog{limit: 100}}
 	for _, t := range cfg.Tenants {
 		i.tenants[t] = true
 	}
@@ -267,22 +280,32 @@ func (l *pinLink) sql(ctx context.Context, stmt string) error {
 	return err
 }
 
-// query is sql, returning the first column of the first row as text.
+// query is sql, returning the first column of the last result's first row.
 func (l *pinLink) query(ctx context.Context, stmt string) (string, error) {
+	_, last, err := l.ends(ctx, stmt)
+	return last, err
+}
+
+// ends returns the first column of the first row of the first and of the last
+// result.
+func (l *pinLink) ends(ctx context.Context, stmt string) (first, last string, err error) {
 	c, ok := l.Link.(connLink)
 	if !ok || c.Conn() == nil {
-		return "", fmt.Errorf("backend link %T does not expose its connection", l.Link)
+		return "", "", fmt.Errorf("backend link %T does not expose its connection", l.Link)
 	}
 	ctx, cancel := context.WithTimeout(ctx, l.b.inv.cfg.RecordTimeout)
 	defer cancel()
 	results, err := c.Conn().Conn().PgConn().Exec(ctx, stmt).ReadAll()
-	if err != nil {
-		return "", err
+	if err != nil || len(results) == 0 {
+		return "", "", err
 	}
-	if n := len(results); n > 0 && len(results[n-1].Rows) > 0 && len(results[n-1].Rows[0]) > 0 {
-		return string(results[n-1].Rows[0][0]), nil
+	value := func(r *pgconn.Result) string {
+		if len(r.Rows) > 0 && len(r.Rows[0]) > 0 {
+			return string(r.Rows[0][0])
+		}
+		return ""
 	}
-	return "", nil
+	return value(results[0]), value(results[len(results)-1]), nil
 }
 
 // Release returns the connection, then records the cluster's WAL position,
@@ -309,9 +332,15 @@ func (l *pinLink) Release() error {
 					}
 				}
 				// After the count is read: dropping temporary tables writes WAL.
-				if err := l.sql(context.Background(), scrub); err != nil {
+				// The watched settings are read before and after the reset, in
+				// the same message, to report what the client had changed.
+				if before, after, err := l.ends(context.Background(), watchedValues+"; "+scrub+"; "+watchedValues); err != nil {
 					cfg.Logf("tenant %s: cannot clean the connection, closing it: %v", l.b.tenant, strings.TrimSpace(err.Error()))
 					l.Link.ForceClose()
+				} else {
+					for _, name := range changed(before, after) {
+						l.b.inv.ignored(inSession, l.b.tenant, name, "was set for the session and has been reset; set it inside each transaction")
+					}
 				}
 			}
 		}

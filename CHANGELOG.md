@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.24.0 - 2026-12-08
+### Added
+- `/healthz` and `/readyz` on the `-metrics-listen` address. A proxy that is
+  shutting down or fenced is not ready.
+
+## 0.23.0 - 2026-12-08
+### Changed
+- **Upgrade:** a client that asks at login for a setting the proxy cannot apply
+  is now refused, naming it, instead of being let in without it.
+  `-allow-ignored-settings` warns instead.
+### Added
+- A warning and a metric when a client's session setting, such as the isolation
+  level, is reset or its time zone differs. Two new metrics.
+
 ## 0.22.3 - 2026-12-08
 ### Added
 - A pgJDBC test of the proxy, `test/drivers/run.sh`.

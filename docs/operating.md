@@ -37,6 +37,18 @@ has to confirm, and what each pin is waiting for. It also lists the proxies that
 registered, whether each is live, expired or condemned. It reads the store and
 never changes it, so it is safe to run while the proxy and runner are up.
 
+## Health checks
+With `-metrics-listen`, both commands also answer:
+
+| Path | Answers |
+|---|---|
+| `/healthz` | 200 while the process runs |
+| `/readyz` | 200, or 503 from a proxy that is shutting down or fenced |
+
+Point a load balancer or a Kubernetes readiness probe at `/readyz`. During a
+shutdown the proxy keeps answering it until it exits. It does not check the
+clusters or the pin store. The runner's `/readyz` is always 200 while it runs.
+
 ## Metrics
 `walpin proxy` and `walpin run` take `-metrics-listen host:port` and serve
 Prometheus text at `/metrics`. There is no authentication, so bind it to loopback
@@ -54,6 +66,8 @@ or a private network. Metrics are aggregates; no tenant is named.
 | `walpin_proxy_transactions_total{cluster,kind}` | The proxy: read, write or unknown (counted as a write) |
 | `walpin_proxy_begin_errors_total` | The proxy: transactions refused |
 | `walpin_proxy_pending_completions` | The proxy: ended transactions it is still trying to record |
+| `walpin_proxy_refused_logins_total` | The proxy: logins refused for [settings](proxy.md#settings-the-proxy-cannot-apply) it cannot apply |
+| `walpin_proxy_ignored_settings_total{when}` | The proxy: client settings that did not take effect, at `login` or in a `session` |
 | `walpin_ramp_percent`, `walpin_ramp_overrides` | The proxy: current ramp, and tenants fixed by the ramp file |
 | `walpin_runner_drains_total{outcome}` | The runner: drains started, done and failed |
 

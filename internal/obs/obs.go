@@ -21,6 +21,9 @@ type Positions interface {
 
 // Source is what the metrics are computed from. Positions may be nil.
 type Source struct {
+	// Ready says why this process should get no new work, or nil if it may.
+	// A nil function means it is always ready.
+	Ready     func() error
 	Store     pin.Inspector
 	Positions Positions
 	Now       func() time.Time
@@ -169,9 +172,22 @@ func sortedClusters[V any](m map[pin.Cluster]V) []pin.Cluster {
 	return out
 }
 
-// Handler serves WriteMetrics at /metrics.
+// Handler serves WriteMetrics at /metrics, and for load balancers and
+// orchestrators /healthz (the process answers) and /readyz (see Ready).
 func (s Source) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "ok\n")
+	})
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if s.Ready != nil {
+			if err := s.Ready(); err != nil {
+				http.Error(w, "not ready: "+err.Error(), http.StatusServiceUnavailable)
+				return
+			}
+		}
+		io.WriteString(w, "ok\n")
+	})
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()

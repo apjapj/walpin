@@ -208,8 +208,29 @@ public class DriverTest {
             }
         });
 
-        // Session settings are documented as not kept. These report what a JDBC
-        // application would see, without counting as failures.
+        check("settings the proxy cannot apply are refused at login", () -> {
+            for (String[] t : new String[][] {{"&currentSchema=pg_catalog", "search_path"},
+                                              {"&options=-c%20statement_timeout=1234", "options"}}) {
+                try (Connection c = open(t[0])) {
+                    throw new AssertionError(t[0] + " was accepted");
+                } catch (SQLException e) {
+                    expect(e.getSQLState(), "0A000");
+                    if (!e.getMessage().contains(t[1])) throw new AssertionError(e.getMessage());
+                }
+            }
+        });
+        check("an application name and another time zone are accepted", () -> {
+            java.util.TimeZone before = java.util.TimeZone.getDefault();
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Europe/Warsaw"));
+            try (Connection c = open("&ApplicationName=jdbctest")) {
+                expect(one(c, "SELECT 1"), "1");
+            } finally {
+                java.util.TimeZone.setDefault(before);
+            }
+        });
+
+        // Session settings are not kept. These report what a JDBC application
+        // would see; the proxy log must name each one (run.sh checks).
         System.out.println("--- session settings made through JDBC");
         try (Connection c = open("")) {
             c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
@@ -227,15 +248,6 @@ public class DriverTest {
             c.setSchema("pg_catalog");
             System.out.println("setSchema(pg_catalog), next statement sees: " + one(c, "SHOW search_path"));
         }
-        for (String extra : new String[] {"&currentSchema=pg_catalog", "&options=-c%20statement_timeout=1234", "&ApplicationName=jdbctest"}) {
-            try (Connection c = open(extra)) {
-                String name = extra.contains("Schema") ? "search_path" : extra.contains("options") ? "statement_timeout" : "application_name";
-                System.out.println("URL" + extra + ", SHOW " + name + ": " + one(c, "SHOW " + name));
-            } catch (SQLException e) {
-                System.out.println("URL" + extra + ": " + e.getMessage());
-            }
-        }
-
         System.out.println(failed == 0 ? "all checks passed" : failed + " checks failed");
         System.exit(failed == 0 ? 0 : 1);
     }
