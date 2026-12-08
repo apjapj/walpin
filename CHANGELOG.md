@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.0 - 2026-12-08
+### Added
+- The proxy rereads `-auth-file` on `SIGHUP`.
+- `walpin status -tenant NAME`.
+
 ## 0.24.0 - 2026-12-08
 ### Added
 - `/healthz` and `/readyz` on the `-metrics-listen` address. A proxy that is

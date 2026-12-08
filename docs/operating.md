@@ -37,6 +37,8 @@ has to confirm, and what each pin is waiting for. It also lists the proxies that
 registered, whether each is live, expired or condemned. It reads the store and
 never changes it, so it is safe to run while the proxy and runner are up.
 
+`-tenant acme` shows only that tenant's pin, to answer why it has not moved.
+
 ## Health checks
 With `-metrics-listen`, both commands also answer:
 

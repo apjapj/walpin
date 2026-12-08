@@ -88,6 +88,12 @@ TLS is server-side only: no client certificates. It needs TLS 1.2 or later.
 Traffic from the proxy to the clusters is set by the connection strings, for
 example `sslmode=verify-full` and `sslrootcert=...`.
 
+**Changing users:** edit the file and send the proxy `SIGHUP`; the log says
+`users reloaded: 2`. New logins follow the new file. Connections already open
+stay, including those of a removed user: restart the proxy to cut them off. A
+file that is missing, empty or invalid changes nothing, and the log says so.
+Replace the file whole (write a temporary file, then rename it).
+
 A bad configuration stops the proxy at start: a non-loopback address without
 logins or without TLS, an MD5 hash, an unreadable certificate.
 
@@ -259,8 +265,8 @@ The clean-up is one more round trip per transaction; see [Cost](#cost).
 
 ## Limits
 Early software. Do not put it in front of production data yet.
-- Logins are SCRAM-SHA-256 only, from a file read at start; changing users means
-  a restart. No client certificates, no LDAP or `auth_query`.
+- Logins are SCRAM-SHA-256 only, from a file read at start and on `SIGHUP`. No
+  client certificates, no LDAP or `auth_query`.
 - Every user may reach every tenant.
 - **Read detection needs PostgreSQL 18** (per-backend WAL counters). On an older
   server every transaction counts as a write: safe, but pins last longer.

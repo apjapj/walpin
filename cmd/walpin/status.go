@@ -26,6 +26,7 @@ func statusCmd(args []string) int {
 	blueSlot := fs.String("blue-slot", "from_blue", "slot on blue used by green's subscription")
 	greenSlot := fs.String("green-slot", "from_green", "slot on green used by blue's subscription")
 	asJSON := fs.Bool("json", false, "print JSON")
+	tenant := fs.String("tenant", "", "show only this tenant's pin")
 	fs.Parse(args)
 	// Not flag defaults: usage output would print them, passwords included.
 	if *blue == "" {
@@ -35,7 +36,7 @@ func statusCmd(args []string) int {
 		*green = os.Getenv("WALPIN_GREEN")
 	}
 	if err := store.check(); err != nil || (*blue == "") != (*green == "") {
-		fmt.Fprintln(os.Stderr, "usage: walpin status (-store PATH | -store-dsn DSN) [-blue DSN -green DSN] [-json]")
+		fmt.Fprintln(os.Stderr, "usage: walpin status (-store PATH | -store-dsn DSN) [-blue DSN -green DSN] [-tenant NAME] [-json]")
 		return 2
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -50,6 +51,9 @@ func statusCmd(args []string) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "walpin status:", err)
 		return 1
+	}
+	if *tenant != "" {
+		snap.Pins = onlyTenant(snap.Pins, *tenant)
 	}
 	var pos obs.Positions
 	if *blue != "" {
@@ -66,7 +70,20 @@ func statusCmd(args []string) int {
 		return printJSON(os.Stdout, snap, confirmed, errs, time.Now())
 	}
 	printStatus(os.Stdout, snap, confirmed, errs, pos != nil, time.Now())
+	if *tenant != "" && len(snap.Pins) == 0 {
+		// The store holds pins, not the tenant list, so a typo looks the same.
+		fmt.Printf("\n%q has no pin: if the proxies serve it, its next transaction goes where the ramp says.\n", *tenant)
+	}
 	return 0
+}
+
+func onlyTenant(pins []pin.PinInfo, tenant string) []pin.PinInfo {
+	for _, p := range pins {
+		if p.Tenant == tenant {
+			return []pin.PinInfo{p}
+		}
+	}
+	return nil
 }
 
 type jsonPin struct {

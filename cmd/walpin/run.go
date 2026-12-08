@@ -213,7 +213,7 @@ func proxyCmd(args []string) int {
 	percent := fs.Int("percent", 0, "share of tenants to send to green, 0 to 100; unpinned tenants only")
 	percentFile := fs.String("percent-file", "", "file holding the percentage instead of -percent; the proxy rereads it on SIGHUP")
 	minHold := fs.Duration("min-hold", 0, "minimum time to hold a pin; the runner must use the same value")
-	authFile := fs.String("auth-file", envOr("WALPIN_AUTH_FILE", ""), "users in PgBouncer's auth_file format (env WALPIN_AUTH_FILE)")
+	authFile := fs.String("auth-file", envOr("WALPIN_AUTH_FILE", ""), "users in PgBouncer's auth_file format, reread on SIGHUP (env WALPIN_AUTH_FILE)")
 	tlsCert := fs.String("tls-cert-file", "", "server certificate (PEM); with -tls-key-file, makes TLS mandatory")
 	tlsKey := fs.String("tls-key-file", "", "server private key (PEM)")
 	metrics := fs.String("metrics-listen", "", "host:port to serve /metrics, /healthz and /readyz on; no authentication, so keep it private")
@@ -254,14 +254,8 @@ func proxyCmd(args []string) int {
 	}
 	var users []proxy.User
 	if *authFile != "" {
-		f, err := os.Open(*authFile)
-		if err != nil {
-			log.Printf("walpin proxy: %v", err)
-			return 1
-		}
-		users, err = proxy.ParseAuthFile(f)
-		f.Close()
-		if err != nil {
+		var err error
+		if users, err = readUsers(*authFile); err != nil {
 			log.Printf("walpin proxy: %v", err)
 			return 1
 		}
@@ -348,8 +342,17 @@ func proxyCmd(args []string) int {
 	for {
 		select {
 		case <-hup:
+			if *authFile != "" {
+				if n, err := reloadUsers(p, *authFile); err != nil {
+					log.Printf("walpin proxy: users not changed: %v", err)
+				} else {
+					log.Printf("walpin proxy: users reloaded: %d", n)
+				}
+			}
 			if *percentFile == "" {
-				log.Printf("walpin proxy: SIGHUP ignored: no -percent-file")
+				if *authFile == "" {
+					log.Printf("walpin proxy: SIGHUP ignored: no -percent-file or -auth-file")
+				}
 				continue
 			}
 			old := *rmp.Get()
@@ -387,6 +390,24 @@ func proxyCmd(args []string) int {
 		log.Printf("walpin proxy: transactions still running after %s, exiting anyway; the runner reaps them once the lease expires", *shutdownTimeout)
 		return 1
 	}
+}
+
+func readUsers(path string) ([]proxy.User, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return proxy.ParseAuthFile(f)
+}
+
+// reloadUsers rereads the auth file. A bad or empty file changes nothing.
+func reloadUsers(p *proxy.Proxy, path string) (int, error) {
+	users, err := readUsers(path)
+	if err != nil {
+		return 0, err
+	}
+	return len(users), p.SetUsers(users)
 }
 
 // warnRole logs a warning for each cluster where clients, whose SQL runs as the

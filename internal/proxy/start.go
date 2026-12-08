@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/DataDog/pg-proxy/pkg/auth"
@@ -65,6 +66,7 @@ type Registrar interface {
 // Proxy is a running proxy.
 type Proxy struct {
 	inv      *Inventory
+	logins   *logins // nil without users
 	fenced   chan struct{}
 	stopBeat context.CancelFunc
 	server   *server.Server
@@ -156,13 +158,22 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 	if err := o.Store.Heartbeat(ctx, o.LeaseTTL); err != nil {
 		return fail(fmt.Errorf("first heartbeat: %w", err))
 	}
+	// With users, SCRAM against them; without, only the proxy's own role, which
+	// checkListen allows on loopback alone.
+	login := localUser(user)
+	if len(o.Users) > 0 {
+		if p.logins, err = newLogins(o.Users, o.Tenants); err != nil {
+			return fail(err)
+		}
+		login = p.logins.login
+	}
 	srv, err := server.NewServer(ctx, server.Config{
 		ListenAddress:              o.Listen,
 		AuthenticationMessageLimit: 16 << 10,
 		StartupTimeout:             10 * time.Second,
 		MaxPendingConnections:      100,
 		Admission:                  limiter.New(limiter.Params{GlobalLimit: 1000, DefaultServiceMax: 1000}),
-		Authenticate:               inv.checkSettings(authenticator(o.Users, o.Tenants, user), o.AllowIgnoredSettings),
+		Authenticate:               inv.checkSettings(login, o.AllowIgnoredSettings),
 		TLSConfig:                  o.TLS,
 		RequireTLS:                 o.TLS != nil,
 		Sessions:                   p.sessions,
@@ -297,33 +308,51 @@ func (i *Inventory) checkSettings(login authFunc, allow bool) authFunc {
 	}
 }
 
-// authenticator logs clients in with SCRAM against the users, or, with no
-// users, accepts the proxy's own role (loopback only, see checkListen).
-func authenticator(users []User, tenants []string, backendUser string) func(context.Context, listener.StartupRequest, listener.StartupResult[server.ResolvedStartup], protocol.Exchange) (listener.AuthenticationResult, error) {
+// logins holds the users that may log in, replaceable while the proxy runs.
+type logins struct {
+	tenants []string
+	users   atomic.Pointer[auth.Static]
+}
+
+func newLogins(users []User, tenants []string) (*logins, error) {
+	l := &logins{tenants: tenants}
+	return l, l.set(users)
+}
+
+func (l *logins) set(users []User) error {
 	if len(users) == 0 {
-		return localUser(backendUser)
+		return errors.New("proxy: no users")
 	}
 	static := make([]auth.StaticUser, len(users))
 	for i, u := range users {
-		static[i] = auth.StaticUser{Username: u.Name, Verifier: u.verifier, Databases: tenants}
+		static[i] = auth.StaticUser{Username: u.Name, Verifier: u.verifier, Databases: l.tenants}
 	}
 	s, err := auth.NewStatic(static)
 	if err != nil {
-		// Parsed users are valid and Start has a tenant list, so this cannot
-		// happen; failing closed is cheap.
-		return func(context.Context, listener.StartupRequest, listener.StartupResult[server.ResolvedStartup], protocol.Exchange) (listener.AuthenticationResult, error) {
-			return listener.AuthenticationResult{}, err
-		}
+		return fmt.Errorf("proxy: users: %w", err)
 	}
-	return func(ctx context.Context, r listener.StartupRequest, res listener.StartupResult[server.ResolvedStartup], ex protocol.Exchange) (listener.AuthenticationResult, error) {
-		if r.Options.PassthroughUser {
-			return listener.AuthenticationResult{}, listener.ErrUnsupportedAuthOption
-		}
-		if err := s.Authenticate(ctx, r.User, res.LogicalDatabase, ex); err != nil {
-			return listener.AuthenticationResult{}, err
-		}
-		return listener.AuthenticationResult{Service: r.User}, nil
+	l.users.Store(s)
+	return nil
+}
+
+// login checks a client with SCRAM against the users of the moment.
+func (l *logins) login(ctx context.Context, r listener.StartupRequest, res listener.StartupResult[server.ResolvedStartup], ex protocol.Exchange) (listener.AuthenticationResult, error) {
+	if r.Options.PassthroughUser {
+		return listener.AuthenticationResult{}, listener.ErrUnsupportedAuthOption
 	}
+	if err := l.users.Load().Authenticate(ctx, r.User, res.LogicalDatabase, ex); err != nil {
+		return listener.AuthenticationResult{}, err
+	}
+	return listener.AuthenticationResult{Service: r.User}, nil
+}
+
+// SetUsers replaces the users that may log in. Connections already open stay.
+// A proxy started without users cannot be given any.
+func (p *Proxy) SetUsers(users []User) error {
+	if p.logins == nil {
+		return errors.New("proxy: started without users")
+	}
+	return p.logins.set(users)
 }
 
 // localUser accepts only the role the proxy itself runs as. It is a stopgap
