@@ -37,10 +37,12 @@ func restrictedProxy(t *testing.T, e *env, addr string) (kill func()) {
 			"DO $$ BEGIN CREATE ROLE " + role + " LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$",
 			"GRANT USAGE ON SCHEMA walpin TO " + role,
 			"GRANT SELECT, INSERT ON walpin.holders, walpin.backends TO " + role,
+			"GRANT SELECT ON walpin.store TO " + role,
 			"DO $$ BEGIN CREATE ROLE walpin_runner LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$",
 			"GRANT USAGE ON SCHEMA walpin TO walpin_runner",
 			"GRANT SELECT, INSERT, UPDATE ON walpin.holders TO walpin_runner",
 			"GRANT SELECT, DELETE ON walpin.backends TO walpin_runner",
+			"GRANT SELECT, INSERT, UPDATE ON walpin.store TO walpin_runner",
 			"GRANT SELECT, INSERT, UPDATE ON customers TO " + role,
 		} {
 			if _, err := e.pools[c].Exec(e.ctx, q); err != nil {

@@ -59,6 +59,10 @@ everything else as before.
 **Upgrading to 0.22:** run `GRANT DELETE ON walpin.backends TO walpin_runner;` on
 both clusters, or `roles.sql` again.
 
+## Upgrading to 0.26
+Run `guard.sql` and the grants again on both clusters; see
+[pin stores](pin-store.md#an-out-of-date-postgresql-store).
+
 ## Upgrading to 0.20
 Run `guard.sql` again on both clusters, add the grants, then restart the runner.
 Until the new `guard.sql` is in place the new runner cannot reap.

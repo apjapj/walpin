@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.26.0 - 2026-12-08
+### Added
+- With a PostgreSQL pin store, an out-of-date server, such as a returned old
+  primary, is refused in the common case. See docs/pin-store.md for what is not
+  covered.
+
+### Changed
+- **Upgrade:** run `deploy/sql/guard.sql` and the grants again on both clusters.
+  The proxy refuses to start with a PostgreSQL store until then.
+- After a store failover, nothing runs until the runner has recorded it on both
+  clusters.
+- The runner does not reap while it cannot record the store.
+
+### Fixed
+- Ending a transaction in a PostgreSQL pin store also matches the proxy, so
+  that after a failover it cannot remove another proxy's record.
+- A connection on which the guard failed unexpectedly is closed, not reused.
+
 ## 0.25.1 - 2026-12-08
 ### Fixed
 - `walpin check` below PostgreSQL 16 no longer adds a raw SQL error about

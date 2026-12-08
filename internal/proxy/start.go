@@ -121,6 +121,18 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 		if err != nil {
 			return fail(fmt.Errorf("%s: could not create pool", c.name))
 		}
+		if _, ok := o.Store.(pin.Epochal); ok {
+			var have bool
+			err := pg.QueryRow(ctx, "SELECT to_regprocedure('walpin.enter(text,text,integer)') IS NOT NULL"+
+				" AND coalesce(has_table_privilege(to_regclass('walpin.store'), 'SELECT'), false)").Scan(&have)
+			if err == nil && !have {
+				err = errors.New("run deploy/sql/guard.sql and its grants again: this version needs a newer one")
+			}
+			if err != nil {
+				pg.Close()
+				return fail(fmt.Errorf("%s: %w", c.name, err))
+			}
+		}
 		opened := pool.NewPGXPool(pg, pool.PGXHooks{})
 		st, err := pgbackend.RetrieveParameterStatuses(opened, string(c.name))
 		if err != nil {
@@ -145,6 +157,10 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 		// example when two stores disagree. It cannot recover by itself.
 		Refused: func(c pin.Cluster) {
 			p.refuse(o.Logf, fmt.Sprintf("%s says this proxy is fenced or not registered", c))
+		},
+		// The proxy may hold other connections to the old server, so it stops.
+		Stale: func(c pin.Cluster) {
+			p.refuse(o.Logf, fmt.Sprintf("%s has seen a newer pin store than the one this proxy reached", c))
 		},
 	})
 	if err != nil {

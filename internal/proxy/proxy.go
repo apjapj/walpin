@@ -58,6 +58,9 @@ type Config struct {
 	// Refused is called when a cluster says the holder is fenced or not
 	// registered. It may be called more than once, and from any session.
 	Refused func(cluster pin.Cluster)
+	// Stale is called when a cluster says the pin store that recorded a
+	// transaction is out of date. It may be called more than once.
+	Stale func(cluster pin.Cluster)
 }
 
 // Inventory implements server.Inventory: one logical database per tenant.
@@ -187,7 +190,18 @@ func (b *pinBackend) LoadShedder() session.LoadShedder { return b.inv.cfg.Blue.L
 // transaction runs on the cluster that owns the tenant.
 func (b *pinBackend) Acquire(ctx context.Context, req session.LinkRequest) (link.Link, error) {
 	cfg := b.inv.cfg
-	owner, tok, err := cfg.Store.Begin(ctx, b.tenant, cfg.Preferred(b.tenant))
+	var owner pin.Cluster
+	var tok pin.Token
+	var epoch pin.Epoch
+	var err error
+	if es, ok := cfg.Store.(pin.Epochal); ok {
+		owner, tok, epoch, err = es.BeginEpoch(ctx, b.tenant, cfg.Preferred(b.tenant))
+	} else {
+		owner, tok, err = cfg.Store.Begin(ctx, b.tenant, cfg.Preferred(b.tenant))
+	}
+	if err == nil && !validSystem(epoch.System) {
+		err = fmt.Errorf("pin store: unexpected system identifier %q", epoch.System)
+	}
 	if err != nil {
 		b.inv.stats.beginErrors.Add(1)
 		return nil, fmt.Errorf("tenant %q: %w", b.tenant, err)
@@ -203,18 +217,32 @@ func (b *pinBackend) Acquire(ctx context.Context, req session.LinkRequest) (link
 		b.finish(b.completeRead(tok))
 		return nil, fmt.Errorf("tenant %q on %s: %w", b.tenant, owner, err)
 	}
-	pl := &pinLink{Link: l, b: b, owner: owner, tok: tok}
+	pl := &pinLink{Link: l, b: b, owner: owner, tok: tok, epoch: epoch}
 	// The guard: while this connection is checked out the cluster knows a live
 	// holder is using it, so a fence waits for it, and a fenced holder is
 	// refused before it runs anything.
 	// The flush makes the connection's WAL count current for the next statement.
-	if err := pl.sql(ctx, "SELECT pg_stat_force_next_flush(), walpin.enter('"+string(cfg.Holder)+"')"); err != nil {
+	if err := pl.sql(ctx, "SELECT pg_stat_force_next_flush(), "+enterCall(cfg.Holder, epoch)); err != nil {
 		b.inv.stats.beginErrors.Add(1)
 		if refused(err) && cfg.Refused != nil {
 			cfg.Refused(owner)
 		}
-		l.Release() // nothing ran; the connection goes back
-		b.finish(b.completeRead(tok))
+		// The guard's own refusals hold nothing. After any other failure the
+		// connection may still hold its locks, so it must not be reused.
+		var pe *pgconn.PgError
+		if !errors.As(err, &pe) || pe.Code != "55000" {
+			l.ForceClose()
+		}
+		l.Release() // nothing ran
+		if stale(err) {
+			// The record stays in the old store. Ending it now could reach the
+			// new one, where the same number may be another transaction.
+			if cfg.Stale != nil {
+				cfg.Stale(owner)
+			}
+		} else {
+			b.finish(b.completeRead(tok))
+		}
 		return nil, fmt.Errorf("tenant %q on %s: guard: %w", b.tenant, owner, err)
 	}
 	pl.entered = true
@@ -235,6 +263,8 @@ type pinLink struct {
 	b     *pinBackend
 	owner pin.Cluster
 	tok   pin.Token
+	// epoch is that of the store server that recorded the transaction, or zero.
+	epoch pin.Epoch
 	once  sync.Once
 	// entered is set once walpin.enter has succeeded on the connection.
 	entered bool
@@ -267,6 +297,32 @@ const scrub = "RESET SESSION AUTHORIZATION; RESET ROLE; RESET ALL; " +
 func refused(err error) bool {
 	var pg *pgconn.PgError
 	return errors.As(err, &pg) && pg.Code == "55000" && strings.Contains(pg.Message, "is fenced or not registered")
+}
+
+// enterCall and leaveCall write the guard calls. The holder is letters and
+// digits and the system identifier a number, so both can be quoted into SQL.
+func enterCall(h pin.HolderID, e pin.Epoch) string {
+	if e == (pin.Epoch{}) {
+		return "walpin.enter('" + string(h) + "')"
+	}
+	return fmt.Sprintf("walpin.enter('%s', '%s', %d)", h, e.System, e.Timeline)
+}
+
+func leaveCall(h pin.HolderID, e pin.Epoch) string {
+	if e == (pin.Epoch{}) {
+		return "walpin.leave('" + string(h) + "')"
+	}
+	return fmt.Sprintf("walpin.leave('%s', %d)", h, e.Timeline)
+}
+
+func validSystem(s string) bool {
+	return strings.Trim(strings.TrimPrefix(s, "-"), "0123456789") == ""
+}
+
+// stale reports whether walpin.enter rejected the pin store as out of date.
+func stale(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "55000" && strings.Contains(pg.Message, pin.ErrStaleStore.Error())
 }
 
 // connLink is a link that can give up its connection.
@@ -321,7 +377,7 @@ func (l *pinLink) Release() error {
 		if l.Link.Idle() {
 			// The flush makes the connection's WAL count current for the
 			// next statement.
-			if err := l.sql(context.Background(), "SELECT pg_stat_force_next_flush(), walpin.leave('"+string(cfg.Holder)+"')"); err != nil {
+			if err := l.sql(context.Background(), "SELECT pg_stat_force_next_flush(), "+leaveCall(cfg.Holder, l.epoch)); err != nil {
 				cfg.Logf("tenant %s: leave failed, closing the connection: %v", l.b.tenant, strings.TrimSpace(err.Error()))
 				l.Link.ForceClose()
 			} else {

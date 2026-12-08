@@ -24,6 +24,9 @@ var (
 	// ErrFenced means this holder was condemned. It can never run another
 	// transaction; the process must restart with a new store handle.
 	ErrFenced = errors.New("holder is fenced")
+	// ErrStaleStore means a cluster has already seen a newer pin store than
+	// this one, or a different one.
+	ErrStaleStore = errors.New("pin store is older than one already seen")
 	// ErrNotCondemned means Reap was called for a holder that was not condemned.
 	ErrNotCondemned = errors.New("holder is not condemned")
 )
@@ -99,6 +102,23 @@ type Store interface {
 	// after the holder has been fenced on both clusters, with positions read
 	// after fencing. It returns the number of records cleared.
 	Reap(ctx context.Context, holder HolderID, at map[Cluster]LSN) (int, error)
+}
+
+// Epoch identifies which server a store call reached: a PostgreSQL system
+// identifier and timeline. A promoted standby has a higher timeline than the
+// server it replaced.
+type Epoch struct {
+	System   string
+	Timeline int32
+}
+
+// Epochal is implemented by stores that can say which server answered.
+type Epochal interface {
+	// BeginEpoch is Begin, also returning the epoch of the server that recorded
+	// the transaction.
+	BeginEpoch(ctx context.Context, tenant string, preferred Cluster) (Cluster, Token, Epoch, error)
+	// Epoch returns the epoch of the server a call reaches now.
+	Epoch(ctx context.Context) (Epoch, error)
 }
 
 // PinInfo describes one pinned tenant.

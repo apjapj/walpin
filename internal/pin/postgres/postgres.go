@@ -94,6 +94,7 @@ type Store struct {
 var (
 	_ pin.Store     = (*Store)(nil)
 	_ pin.Inspector = (*Store)(nil)
+	_ pin.Epochal   = (*Store)(nil)
 )
 
 func connect(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
@@ -213,10 +214,32 @@ var (
 	errRetry = errors.New("pin changed; try again")
 )
 
+// epochColumns name the server and its timeline. Both are readable by any role.
+// The timeline is the first part of the name of the current WAL file.
+const epochColumns = "(SELECT system_identifier::text FROM pg_control_system())," +
+	" ('x' || left(pg_walfile_name(pg_current_wal_lsn()), 8))::bit(32)::int"
+
+// Epoch implements pin.Epochal.
+func (s *Store) Epoch(ctx context.Context) (e pin.Epoch, err error) {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	if err := s.pool.QueryRow(ctx, "SELECT "+epochColumns).Scan(&e.System, &e.Timeline); err != nil {
+		return pin.Epoch{}, fmt.Errorf("pin store: %w", err)
+	}
+	return e, nil
+}
+
 // Begin implements pin.Store.
 func (s *Store) Begin(ctx context.Context, tenant string, preferred pin.Cluster) (pin.Cluster, pin.Token, error) {
+	owner, tok, _, err := s.BeginEpoch(ctx, tenant, preferred)
+	return owner, tok, err
+}
+
+// BeginEpoch implements pin.Epochal.
+func (s *Store) BeginEpoch(ctx context.Context, tenant string, preferred pin.Cluster) (pin.Cluster, pin.Token, pin.Epoch, error) {
 	for {
 		var owner pin.Cluster
+		var epoch pin.Epoch
 		var id, expired int64
 		err := s.write(ctx, func(tx pgx.Tx) error {
 			expired = 0
@@ -229,8 +252,8 @@ func (s *Store) Begin(ctx context.Context, tenant string, preferred pin.Cluster)
 			}
 			now := s.now().UnixNano()
 			var drain, until int64
-			err := tx.QueryRow(ctx, "SELECT owner, drain_id, drain_until FROM walpin_store.pins"+
-				" WHERE tenant = $1 FOR KEY SHARE", tenant).Scan(&owner, &drain, &until)
+			err := tx.QueryRow(ctx, "SELECT owner, drain_id, drain_until, "+epochColumns+" FROM walpin_store.pins"+
+				" WHERE tenant = $1 FOR KEY SHARE", tenant).Scan(&owner, &drain, &until, &epoch.System, &epoch.Timeline)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return errRetry // released between the two statements
 			}
@@ -253,24 +276,24 @@ func (s *Store) Begin(ctx context.Context, tenant string, preferred pin.Cluster)
 		})
 		switch {
 		case err == nil:
-			return owner, pin.Token(id), nil
+			return owner, pin.Token(id), epoch, nil
 		case errors.Is(err, errRetry):
 			if expired != 0 {
 				if _, err := s.exec(ctx, "UPDATE walpin_store.pins SET drain_id = 0 WHERE tenant = $1 AND drain_id = $2", tenant, expired); err != nil {
-					return "", 0, err
+					return "", 0, pin.Epoch{}, err
 				}
 			}
 			if err := ctx.Err(); err != nil {
-				return "", 0, fmt.Errorf("pin store: %w", err)
+				return "", 0, pin.Epoch{}, fmt.Errorf("pin store: %w", err)
 			}
 			continue
 		case !errors.Is(err, errHeld):
-			return "", 0, err
+			return "", 0, pin.Epoch{}, err
 		}
 		select {
 		case <-time.After(drainPoll):
 		case <-ctx.Done():
-			return "", 0, fmt.Errorf("waiting for drain of %q: %w", tenant, ctx.Err())
+			return "", 0, pin.Epoch{}, fmt.Errorf("waiting for drain of %q: %w", tenant, ctx.Err())
 		}
 	}
 }
@@ -289,8 +312,10 @@ func (s *Store) refuseCondemned(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func deleteTxn(ctx context.Context, tx pgx.Tx, tenant string, t pin.Token) error {
-	tag, err := tx.Exec(ctx, "DELETE FROM walpin_store.txns WHERE id = $1 AND tenant = $2", int64(t), tenant)
+// deleteTxn matches the holder too: after a failover another proxy's record on
+// the new server can have the same number.
+func deleteTxn(ctx context.Context, tx pgx.Tx, holder pin.HolderID, tenant string, t pin.Token) error {
+	tag, err := tx.Exec(ctx, "DELETE FROM walpin_store.txns WHERE id = $1 AND tenant = $2 AND holder = $3", int64(t), tenant, string(holder))
 	if err != nil {
 		return err
 	}
@@ -320,13 +345,13 @@ func (s *Store) Complete(ctx context.Context, tenant string, t pin.Token, lsn pi
 		if _, err := tx.Exec(ctx, advance, v, s.now().UnixNano(), tenant); err != nil {
 			return err
 		}
-		return deleteTxn(ctx, tx, tenant, t)
+		return deleteTxn(ctx, tx, s.holder, tenant, t)
 	})
 }
 
 // CompleteRead implements pin.Store.
 func (s *Store) CompleteRead(ctx context.Context, tenant string, t pin.Token) error {
-	return s.write(ctx, func(tx pgx.Tx) error { return deleteTxn(ctx, tx, tenant, t) })
+	return s.write(ctx, func(tx pgx.Tx) error { return deleteTxn(ctx, tx, s.holder, tenant, t) })
 }
 
 func (s *Store) exec(ctx context.Context, query string, args ...any) (n int64, err error) {

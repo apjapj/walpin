@@ -120,6 +120,11 @@ func Cluster(ctx context.Context, cl pin.Cluster, q Querier, slot string) []Resu
 	} else if v[0] != "true" {
 		add(Fail, "the guard is out of date (no walpin.backends): run deploy/sql/guard.sql again")
 	}
+	if v, err := column("SELECT (to_regclass('walpin.store') IS NOT NULL)::text"); err != nil {
+		add(Fail, "guard tables: %v", err)
+	} else if v[0] != "true" {
+		add(Fail, "the guard is out of date (no walpin.store): run deploy/sql/guard.sql and its grants again")
+	}
 	// A prepared transaction outlives its backend, which the reaper cannot see.
 	if v, err := column("SELECT current_setting('max_prepared_transactions')"); err != nil {
 		add(Fail, "max_prepared_transactions: %v", err)
@@ -234,7 +239,14 @@ FROM t WHERE EXISTS (SELECT 1 FROM m WHERE has_table_privilege(m.oid, t.oid, 'UP
                      OR has_any_column_privilege(m.oid, t.oid, 'UPDATE'))
 UNION ALL
 SELECT 'lacks SELECT or INSERT on walpin.' || t.relname
-FROM t, r WHERE NOT (has_table_privilege(r.oid, t.oid, 'SELECT') AND has_table_privilege(r.oid, t.oid, 'INSERT'))`
+FROM t, r WHERE NOT (has_table_privilege(r.oid, t.oid, 'SELECT') AND has_table_privilege(r.oid, t.oid, 'INSERT'))
+UNION ALL
+SELECT 'may write walpin.store'
+WHERE EXISTS (SELECT 1 FROM m WHERE has_table_privilege(m.oid, to_regclass('walpin.store'), 'INSERT, UPDATE, DELETE, TRUNCATE')
+              OR has_any_column_privilege(m.oid, to_regclass('walpin.store'), 'INSERT, UPDATE'))
+UNION ALL
+SELECT 'lacks SELECT on walpin.store'
+FROM r WHERE NOT has_table_privilege(r.oid, to_regclass('walpin.store'), 'SELECT')`
 
 // Worst returns the most serious level among results.
 func Worst(rs []Result) Level {

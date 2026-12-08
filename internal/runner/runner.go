@@ -20,6 +20,9 @@ type Config struct {
 	Store     pin.Store
 	Positions release.Positions
 	Fencer    reap.Fencer
+	// Recorder, if set and the store is a pin.Epochal, records on the clusters
+	// which store server the runner reaches, before each pass.
+	Recorder StoreRecorder
 	// Pruner, if set, removes records of ended backends every PruneEvery
 	// (default 1m). Its failures are logged and stop nothing else.
 	Pruner     Pruner
@@ -39,6 +42,25 @@ type Config struct {
 	DrainStats *DrainStats
 }
 
+// StoreRecorder records the pin store's epoch on both clusters.
+type StoreRecorder interface {
+	RecordStore(ctx context.Context, e pin.Epoch) error
+}
+
+// record returns the error of recording the store's epoch, if there is one to
+// record.
+func record(ctx context.Context, cfg Config) error {
+	es, ok := cfg.Store.(pin.Epochal)
+	if !ok || cfg.Recorder == nil {
+		return nil
+	}
+	e, err := es.Epoch(ctx)
+	if err != nil {
+		return err
+	}
+	return cfg.Recorder.RecordStore(ctx, e)
+}
+
 // Pruner removes records that no longer protect anything.
 type Pruner interface {
 	Prune(ctx context.Context) (int, error)
@@ -49,6 +71,8 @@ type Result struct {
 	Released int // pins dropped
 	Reaped   int // in-flight records cleared
 	Err      error
+	// Stale means the runner reached an out-of-date store and did nothing.
+	Stale bool
 }
 
 // Pass runs one release pass and one reap pass. Both always run, so a failure
@@ -56,12 +80,24 @@ type Result struct {
 func Pass(ctx context.Context, cfg Config) Result {
 	var r Result
 	var errs []error
+	unrecorded := false
+	if err := record(ctx, cfg); errors.Is(err, pin.ErrStaleStore) {
+		// Condemning from an old store would fence live proxies.
+		return Result{Err: err, Stale: true}
+	} else if err != nil {
+		// A cluster being down must not stop the other side's releases.
+		errs, unrecorded = append(errs, err), true
+	}
 	n, err := release.Once(ctx, cfg.Store, cfg.Positions)
 	r.Released = n
 	if err != nil {
 		errs = append(errs, fmt.Errorf("release: %w", err))
 	}
-	m, err := reap.Once(ctx, cfg.Store, cfg.Fencer)
+	// Reaping fences proxies, so not while the store's standing is unknown.
+	m, err := 0, error(nil)
+	if !unrecorded {
+		m, err = reap.Once(ctx, cfg.Store, cfg.Fencer)
+	}
 	r.Reaped = m
 	if err != nil {
 		errs = append(errs, fmt.Errorf("reap: %w", err))
@@ -70,8 +106,10 @@ func Pass(ctx context.Context, cfg Config) Result {
 	case 0:
 	case 1:
 		r.Err = errs[0]
-	default:
+	case 2:
 		r.Err = fmt.Errorf("%w; %w", errs[0], errs[1])
+	default:
+		r.Err = fmt.Errorf("%w; %w; %w", errs[0], errs[1], errs[2])
 	}
 	return r
 }
@@ -117,7 +155,7 @@ func Run(ctx context.Context, cfg Config) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if dr != nil {
+		if dr != nil && !r.Stale {
 			if err := dr.pass(ctx, cfg.Store, cfg.Positions, logf); err != nil {
 				r.Err = errors.Join(r.Err, err)
 			}

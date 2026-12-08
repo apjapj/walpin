@@ -85,7 +85,7 @@ func run(args []string) int {
 		return 1
 	}
 	defer c.Close()
-	cfg := runner.Config{Store: s, Positions: c, Fencer: c, Pruner: c, Interval: *interval, Logf: log.Printf}
+	cfg := runner.Config{Store: s, Positions: c, Fencer: c, Recorder: c, Pruner: c, Interval: *interval, Logf: log.Printf}
 	stats := &runner.DrainStats{}
 	if *drainAfter > 0 {
 		setPercent := false

@@ -98,16 +98,64 @@ proxy restarted and work resumed. One run of each; longer outages were not teste
 > **Never let the old primary of the store accept writes again** until it has been
 > rebuilt as a standby. Fence it first: stop it, and keep it from starting.
 
-In a test, the old primary came back, listed first in the connection string, and
-one proxy and the runner were restarted so that they connected to it:
+Since 0.26.0 walpin refuses an old primary in the common case, but not in all.
+See below. Before 0.26.0, an old primary that came back and accepted writes gave
+29 stale reads in one test.
 
-| The old primary | Result |
+## An out-of-date PostgreSQL store
+A promoted standby has a higher PostgreSQL **timeline** than the server it
+replaced. The runner records the store's system identifier and timeline in
+`walpin.store` on both clusters, and the proxy's guard checks them:
+
+| The transaction was recorded by | Result |
 |---|---|
-| Still required a synchronous standby it no longer had | No stale read. The restarted proxy could not start, so requests to it failed |
-| No longer required one, so it accepted writes | **Stale reads (29 in one run)**, and a running proxy was refused by the clusters (since 0.20.5 it then exits) |
+| The newest server recorded | Runs |
+| An older one, or another system | Refused; the proxy exits |
+| A newer one, not recorded yet | Refused until the runner has recorded it |
 
-walpin cannot tell the two stores apart. Keeping the synchronous setting limited
-the damage in this one test; it is not a substitute for fencing the old server.
+A runner that reaches an out-of-date store does nothing.
+
+**After a failover** nothing runs until the runner has recorded the new timeline
+on **both** clusters. So:
+
+- The runner must be running, and able to reach both clusters.
+- A transaction still open from before the failover delays everything until it
+  ends. The runner logs that it is waiting.
+- With one cluster down, the other does not serve either.
+
+**Not covered:**
+
+- Pins the old server accepts after the promotion and before the runner has
+  recorded the new one.
+- Two standbys promoted from the same point, which can share a timeline.
+- A restore from backup: recovery raises the timeline, so old data looks new.
+- Pins lost by asynchronous replication.
+- A client that releases its own advisory locks: the runner then does not wait
+  for that client's transaction.
+- The runner checks the server once per pass, and its work may use another
+  connection.
+- SQLite, which has no timeline.
+
+**Using another store on purpose**, including after `pg_upgrade` or a dump and
+restore of the store: it has another system identifier and is refused. Stop all
+writers, let replication catch up both ways, then run on both clusters, as a
+superuser:
+
+```sql
+DELETE FROM walpin.store;
+```
+
+**Upgrading to 0.26.0:** stop the proxies and the runner, run
+[guard.sql](../deploy/sql/guard.sql) and its grants
+([roles.sql](../deploy/sql/roles.sql)) again on both clusters, then start them.
+Protection starts when the runner first records the store. A proxy still on an
+older version is not checked.
+
+**Tested:** on PostgreSQL 18, one run with a streaming standby promoted by
+`pg_promote()`. The proxy kept running across the failover. When the old primary
+came back, a new proxy that reached it was refused and exited, a new runner did
+nothing, and no refused write reached either cluster. Managed services, failover
+tools and a failover under load were not tried.
 
 **Cost.** `BenchmarkBeginComplete` with the server in a container on the same
 host took 1.6 to 1.7 ms per begin and completion pair, against 2.0 ms for

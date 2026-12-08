@@ -9,6 +9,9 @@ DO $$ BEGIN CREATE ROLE walpin_runner LOGIN; EXCEPTION WHEN duplicate_object THE
 
 GRANT USAGE ON SCHEMA walpin TO walpin_proxy, walpin_runner;
 GRANT SELECT, INSERT ON walpin.holders, walpin.backends TO walpin_proxy;
+GRANT SELECT ON walpin.store TO walpin_proxy;
 GRANT SELECT, INSERT, UPDATE ON walpin.holders TO walpin_runner;
 -- DELETE: the runner removes the records of backends that have exited.
 GRANT SELECT, DELETE ON walpin.backends TO walpin_runner;
+-- The newest pin store seen; only the runner records it.
+GRANT SELECT, INSERT, UPDATE ON walpin.store TO walpin_runner;

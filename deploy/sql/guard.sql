@@ -18,15 +18,27 @@ CREATE TABLE IF NOT EXISTS walpin.backends (
     PRIMARY KEY (holder, pid, started)
 );
 
+-- The newest pin store seen, for a PostgreSQL pin store. Only the runner writes
+-- it. Never published, like holders. To use a new store on purpose, stop all
+-- writers, let replication catch up both ways and delete the row on both.
+CREATE TABLE IF NOT EXISTS walpin.store (
+    one     boolean PRIMARY KEY DEFAULT true CHECK (one),
+    system  text NOT NULL,
+    claimed integer NOT NULL,
+    settled integer NOT NULL DEFAULT 0
+);
+
 -- Roles. Clients' SQL runs as the proxy's role, so it must be a role of its own,
 -- not a superuser and not an owner of these objects, with only:
 --   GRANT USAGE ON SCHEMA walpin TO <proxy>;
 --   GRANT SELECT, INSERT ON walpin.holders, walpin.backends TO <proxy>;
+--   GRANT SELECT ON walpin.store TO <proxy>;
 -- Without UPDATE and DELETE a client cannot fence a proxy or hide its backend.
 -- The runner uses another role:
 --   GRANT USAGE ON SCHEMA walpin TO <runner>;
 --   GRANT SELECT, INSERT, UPDATE ON walpin.holders TO <runner>;
 --   GRANT SELECT, DELETE ON walpin.backends TO <runner>;
+--   GRANT SELECT, INSERT, UPDATE ON walpin.store TO <runner>;
 
 -- Call once when a proxy starts. It never lifts an existing fence.
 CREATE OR REPLACE FUNCTION walpin.register(holder text) RETURNS void
@@ -101,5 +113,85 @@ LANGUAGE plpgsql AS $$
 BEGIN
     PERFORM pg_advisory_lock(2002873456, hashtext(holder));
     PERFORM pg_advisory_unlock(2002873456, hashtext(holder));
+END
+$$;
+
+-- enter, also checking the pin store that recorded the transaction. A shared
+-- lock on its timeline lasts until leave, so settle_store can wait for those
+-- still running under an older one. Without a recorded store anything passes.
+CREATE OR REPLACE FUNCTION walpin.enter(holder text, system text, timeline integer) RETURNS void
+LANGUAGE plpgsql AS $$
+#variable_conflict use_variable
+DECLARE
+    seen walpin.store%ROWTYPE;
+    why  text;
+BEGIN
+    PERFORM walpin.enter(holder);
+    PERFORM pg_advisory_lock_shared(2002873457, timeline);
+    SELECT * INTO seen FROM walpin.store;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+    IF seen.system <> system OR timeline < seen.claimed THEN
+        why := 'walpin: pin store is older than one already seen';
+    ELSIF timeline > seen.settled THEN
+        why := 'walpin: pin store failover is not recorded yet; is the runner running?';
+    ELSE
+        RETURN;
+    END IF;
+    PERFORM walpin.leave(holder, timeline);
+    RAISE EXCEPTION '%', why USING ERRCODE = 'object_not_in_prerequisite_state';
+END
+$$;
+
+CREATE OR REPLACE FUNCTION walpin.leave(holder text, timeline integer) RETURNS void
+LANGUAGE sql AS $$
+    SELECT pg_advisory_unlock_shared(2002873457, timeline);
+    SELECT walpin.leave(holder)
+$$;
+
+-- Records a newer timeline, from which moment older ones are refused. Run it on
+-- both clusters and commit, then await_store on both, then settle_store on both.
+CREATE OR REPLACE FUNCTION walpin.claim_store(system text, timeline integer) RETURNS void
+LANGUAGE plpgsql AS $$
+#variable_conflict use_variable
+DECLARE
+    seen walpin.store%ROWTYPE;
+BEGIN
+    SELECT * INTO seen FROM walpin.store;
+    IF NOT FOUND THEN
+        -- Nothing was refused until now, so the first one runs at once.
+        INSERT INTO walpin.store (system, claimed, settled) VALUES (system, timeline, timeline)
+        ON CONFLICT (one) DO NOTHING;
+    ELSIF seen.system = system AND seen.claimed < timeline THEN
+        UPDATE walpin.store s SET claimed = timeline WHERE s.claimed < timeline;
+    END IF;
+    SELECT * INTO seen FROM walpin.store;
+    IF seen.system <> system OR seen.claimed > timeline THEN
+        RAISE EXCEPTION 'walpin: pin store is older than one already seen'
+            USING ERRCODE = 'object_not_in_prerequisite_state';
+    END IF;
+END
+$$;
+
+-- Returns once no connection is entered under an older timeline. Set
+-- lock_timeout first. Await on both clusters before settling either.
+CREATE OR REPLACE FUNCTION walpin.await_store(timeline integer) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+    FOR older IN 1 .. timeline - 1 LOOP
+        PERFORM pg_advisory_lock(2002873457, older);
+        PERFORM pg_advisory_unlock(2002873457, older);
+    END LOOP;
+END
+$$;
+
+-- Lets the claimed timeline run.
+CREATE OR REPLACE FUNCTION walpin.settle_store(system text, timeline integer) RETURNS void
+LANGUAGE plpgsql AS $$
+#variable_conflict use_variable
+BEGIN
+    UPDATE walpin.store s SET settled = timeline
+    WHERE s.system = system AND s.claimed = timeline AND s.settled < timeline;
 END
 $$;
