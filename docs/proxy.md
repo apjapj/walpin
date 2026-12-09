@@ -176,30 +176,50 @@ write. Work that writes no WAL (temporary tables) is invisible; it is not
 replicated either.
 
 ## Cost
-Measured on 0.28.0 on a busy 4-core development host, with the SQLite pin store:
-the same insert transaction sent straight to blue, through the proxy for one
-tenant, and through the proxy for four tenants, all at once. Median latency in
-milliseconds over 16 runs, at the offered rate per variant:
-
-| Offered | Direct | Proxy, 1 tenant | Proxy, 4 tenants |
-|---|---|---|---|
-| 10 tps | 3.2 | 13.5 | 13.0 |
-| 25 tps | 5.3 | 19.9 | 18.8 |
-| 50 tps | 17.5 | 52.6 | 57.5 |
-
-Read this as "the proxy adds roughly 10 to 14 ms per transaction at 10 to 25 tps,
-and 35 ms or more at 50 tps", not as precise figures. The host was not quiet, and
-at 50 tps it was saturating: even direct transactions slowed.
-
-0.20.1, measured alternately with it, added less: about 8.5, 12.5 and 29 ms for
-one tenant at 10, 25 and 50 tps. The cause of the difference has not been
-investigated. The PostgreSQL pin store was not measured this way.
+**The overhead depends mainly on how fast the pin store's disk can sync.** Each
+transaction waits for durable writes to the store when it starts and ends.
 
 Each transaction costs the proxy the guard and WAL-count statements at both ends,
 the clean-up of the connection, two durable writes to the pin store (shared
 between concurrent transactions by group commit), and one extra network hop.
-Unthrottled, the proxy managed about 1000 tps in total with 8 clients on the same
-host (0.12.0, not remeasured). A precise figure needs a larger host.
+
+### On one machine
+Measured on 0.28.1: an idle 4-core machine with a consumer SATA SSD (about 6 ms
+for a synced 4 KB write), with the clusters, the store server and the proxy in
+containers on it. One tenant, the same insert transaction, runs of 10 seconds,
+two rounds that agreed closely (the second is shown). Mean latency:
+
+| Load | Direct | SQLite store | PostgreSQL store |
+|---|---|---|---|
+| 1 client, unthrottled | 3.1 ms | 20.3 ms | 12.2 ms |
+| 4 clients, unthrottled | 4.1 ms | 31.4 ms | 16.5 ms |
+| 4 clients, 50 tps | 3.5 ms | 25.2 ms | 14.0 ms |
+| 1 client, 10 tps | 3.7 ms | 24.4 ms | 14.8 ms |
+| Throughput, 4 clients unthrottled | 982 tps | 127 tps | 243 tps |
+
+With the SQLite file held in memory instead, in a separate run, the proxy took
+6.4 ms with 1 client and 5.6 ms with 4, at 712 tps. That shows where the time
+goes. **Do not run it that way:** a crash would lose pins.
+
+The PostgreSQL store had no standby and no network delay, so expect more from it
+in a real deployment, above all if commits wait for a synchronous standby. Disks
+that sync quickly should help either store; none was tried.
+
+### Across two machines
+Measured on 0.28.1 with the SQLite store. The proxy and the load ran on one
+machine and blue, limited to one CPU, on another (0.3 ms ping). The insert
+transaction was sent straight to blue and through the proxy for one tenant at
+50 tps each, while another 48 tps went through the proxy, spread over four
+tenants, and blue took 200 tps of background load. Medians over 40 runs of 6
+seconds: **2.7 ms direct, 45.9 ms through the proxy.** One run averaged almost 3
+seconds, which has not been explained. 0.20.1, measured alternately, gave the
+same median (46.0 ms).
+
+Figures published here before 0.28.2 are withdrawn. The benchmark's table grew
+from run to run, and its query scanned all of it, which distorted the results.
+That includes the claim that 0.28.0 added more than 0.20.1.
+
+Measure your own workload, on the disk that will hold the store.
 
 ## Session state is not kept
 Transactions from different clients, and different tenants, share server

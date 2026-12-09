@@ -185,7 +185,8 @@ store failover to take as long as the longest of them.
 host took 1.6 to 1.7 ms per begin and completion pair, against 2.0 ms for
 SQLite in two of three runs (3.3 ms in the first). This includes no network
 between hosts, so expect more in a real deployment. The proxy has had only light
-load with this store, and its throughput ceiling has not been measured.
+load with this store. For the proxy with each store, see
+[Cost](proxy.md#cost).
 
 ## Unfinished transactions
 A proxy that dies leaves its in-flight records. The [reaper](reaper.md) clears
@@ -208,4 +209,5 @@ and leases last.
 1.8 to 2.2 ms per pair in three runs on a 4-core development host,
 inside the dev container. That suggests a ceiling of a few hundred transactions
 per second per pin file on similar hardware. Concurrency and other disks were
-not measured.
+not measured here. Through the proxy, on another machine, one tenant reached
+127 transactions per second with 4 clients: see [Cost](proxy.md#cost).

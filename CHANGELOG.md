@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.28.3 - 2026-12-09
+### Changed
+- Documentation: the proxy's overhead depends mainly on the pin store's disk;
+  measurements of both stores in `docs/proxy.md`.
+
+## 0.28.2 - 2026-12-08
+### Fixed
+- Documentation: withdrew the earlier proxy latency figures and the claim that
+  0.28.0 is slower than 0.20.1. The benchmark was flawed. New measurement in
+  `docs/proxy.md`.
+
 ## 0.28.1 - 2026-12-08
 ### Changed
 - Documentation: proxy latency measured again. 0.28.0 adds more than 0.20.1 did.
