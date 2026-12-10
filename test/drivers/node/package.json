@@ -1,0 +1,8 @@
+{
+  "name": "walpin-driver-test-node",
+  "private": true,
+  "description": "node-postgres through the walpin proxy",
+  "dependencies": {
+    "pg": "8.23.1"
+  }
+}

@@ -63,15 +63,12 @@ walpin proxy -store /var/lib/walpin/pins.db -tenants acme,globex \
 
 Autocommit statements are transactions of one statement. Prepared statements,
 cancel and the extended protocol are handled by the library; the tests cover
-both the simple and extended protocols, with pgx and with pgJDBC
-(`test/drivers/run.sh`).
-
-psycopg 3.3.10, node-postgres 8.23.1 and lib/pq 1.12.3 were checked by hand on
-0.28.6, not by the test suite: plain and parameterised queries, prepared
-statements reused 10 times, commit, rollback, an error inside a transaction
-followed by more work, 200 transactions in a row, eight connections at once
-(node-postgres and lib/pq), `COPY FROM STDIN` (psycopg and lib/pq) and psycopg's
-pipeline mode. All passed, and the proxy logged no errors.
+both the simple and extended protocols, with pgx, and with pgJDBC 42.7.15,
+psycopg 3.3.10, node-postgres 8.23.1 and lib/pq 1.12.3 (`test/drivers/run.sh`).
+While the tenant moves between blue and green, each driver runs prepared
+statements, transactions with rollback and savepoints, an error followed by more
+work, and eight connections at once; COPY (pgJDBC, psycopg, lib/pq), cancel
+(pgJDBC, psycopg, lib/pq) and pipeline mode (psycopg) where the driver has them.
 
 ## Logins and TLS
 `-auth-file` uses [PgBouncer's auth_file format](https://www.pgbouncer.org/config.html#authentication-file-format),
@@ -300,9 +297,26 @@ proxy used about 90% of one CPU core.
 
 The limit is not the number of connections to each cluster. With `-max-conns`
 at 20, 50, 100 and 200, throughput stayed the same within a few percent at 16,
-64 and 200 clients, for both stores. The proxy used about 75% to 85% of one core
-with the PostgreSQL store and about 1.2 to 1.3 cores with the store in memory.
-The cause has not been found.
+64 and 200 clients, for both stores. Nor is it the number of tenants: 64 clients
+over 1, 4, 16 or 64 tenants gave 496 to 662 tps with the PostgreSQL store and
+1545 to 1583 tps with the store in memory.
+
+Profiling the proxy showed two things:
+
+- With the PostgreSQL store, the proxy spent most of its waiting time for a
+  connection to the store. Its pool has pgx's default size, the larger of 4 and
+  the number of CPUs. `pool_max_conns` in the store's connection string changes
+  it: 8 connections gave about 750 tps against 640 with 4; 16, 32 and 64 gave no
+  more.
+- About half the proxy's CPU time went to system calls, mostly network writes:
+  each store write is a short transaction of several round trips, and each client
+  transaction makes two.
+
+With the larger store pool the machine itself was the limit: its four cores were
+about 94% busy, shared by blue, the store server, the proxy and the load.
+Through the proxy, each transaction costs much more database work than direct,
+since blue runs the guard's statements and the store commits twice. Test on
+the machines you will use.
 
 ### Failover under load
 Measured on 0.28.3. The PostgreSQL store had a synchronous standby, and the

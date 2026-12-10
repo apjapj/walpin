@@ -10,3 +10,23 @@ services:
     working_dir: /src
     command: ["sleep", "infinity"]
     depends_on: [dev]
+  # psycopg and node-postgres. Read-write, so their packages can be installed
+  # under .cache/drivers.
+  python:
+    image: python:3.12-slim
+    network_mode: "service:dev"
+    user: "${WALPIN_UID:-1000}:${WALPIN_GID:-1000}"
+    environment: {HOME: /tmp, PYTHONDONTWRITEBYTECODE: "1"}
+    volumes: ["../..:/src"]
+    working_dir: /src
+    command: ["sleep", "infinity"]
+    depends_on: [dev]
+  node:
+    image: node:20-bookworm-slim
+    network_mode: "service:dev"
+    user: "${WALPIN_UID:-1000}:${WALPIN_GID:-1000}"
+    environment: {HOME: /tmp}
+    volumes: ["../..:/src"]
+    working_dir: /src
+    command: ["sleep", "infinity"]
+    depends_on: [dev]

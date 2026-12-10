@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.29.1 - 2026-12-10
+### Added
+- `test/drivers/run.sh` also runs psycopg 3.3.10, node-postgres 8.23.1 and
+  lib/pq 1.12.3 through the proxy while the tenant moves, next to pgJDBC.
+
+### Changed
+- Documentation: what limits the proxy's throughput. With the PostgreSQL store,
+  the store's connection pool (pgx's default, at least 4) was the first limit;
+  `pool_max_conns` in the store's connection string raises it. Details in
+  `docs/proxy.md` and `docs/pin-store.md`.
+
 ## 0.29.0 - 2026-12-10
 ### Added
 - `walpin proxy -max-conns`: the most connections the proxy keeps to each
