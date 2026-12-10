@@ -46,6 +46,7 @@ walpin proxy -store /var/lib/walpin/pins.db -tenants acme,globex \
 | `-auth-file` | `$WALPIN_AUTH_FILE` | Client logins, see below |
 | `-tls-cert-file`, `-tls-key-file` | none | Server certificate and key (PEM). Setting them makes TLS mandatory |
 | `-lease-ttl` | 10s | How long a heartbeat keeps the proxy alive |
+| `-max-conns` | 20 | Most connections to each cluster, shared by all clients. Each cluster must allow this many, plus what else connects |
 | `-allow-ignored-settings` | off | Warn instead of refusing, see [settings](#settings-the-proxy-cannot-apply) |
 
 ## What it does per transaction
@@ -64,6 +65,13 @@ Autocommit statements are transactions of one statement. Prepared statements,
 cancel and the extended protocol are handled by the library; the tests cover
 both the simple and extended protocols, with pgx and with pgJDBC
 (`test/drivers/run.sh`).
+
+psycopg 3.3.10, node-postgres 8.23.1 and lib/pq 1.12.3 were checked by hand on
+0.28.6, not by the test suite: plain and parameterised queries, prepared
+statements reused 10 times, commit, rollback, an error inside a transaction
+followed by more work, 200 transactions in a row, eight connections at once
+(node-postgres and lib/pq), `COPY FROM STDIN` (psycopg and lib/pq) and psycopg's
+pipeline mode. All passed, and the proxy logged no errors.
 
 ## Logins and TLS
 `-auth-file` uses [PgBouncer's auth_file format](https://www.pgbouncer.org/config.html#authentication-file-format),
@@ -176,8 +184,10 @@ write. Work that writes no WAL (temporary tables) is invisible; it is not
 replicated either.
 
 ## Cost
-**The overhead depends mainly on how fast the pin store's disk can sync.** Each
-transaction waits for durable writes to the store when it starts and ends.
+**The overhead depends mainly on the disk that holds the pin store.** Each
+transaction waits for durable writes to the store when it starts and ends. A
+quick test of a disk's synced writes did not predict how it would do (see below),
+so measure the proxy on the disk you will use.
 
 Each transaction costs the proxy the guard and WAL-count statements at both ends,
 the clean-up of the connection, two durable writes to the pin store (shared
@@ -185,8 +195,8 @@ between concurrent transactions by group commit), and one extra network hop.
 
 ### On one machine
 Measured on 0.28.1: an idle 4-core machine with a consumer SATA SSD (about 6 ms
-for a synced 4 KB write), with the clusters, the store server and the proxy in
-containers on it. One tenant, the same insert transaction, runs of 10 seconds,
+for a synced 4 KB write by `dd`), with the clusters, the store server and the
+proxy in containers on it. One tenant, the same insert transaction, runs of 10 seconds,
 two rounds that agreed closely (the second is shown). Mean latency:
 
 | Load | Direct | SQLite store | PostgreSQL store |
@@ -197,13 +207,116 @@ two rounds that agreed closely (the second is shown). Mean latency:
 | 1 client, 10 tps | 3.7 ms | 24.4 ms | 14.8 ms |
 | Throughput, 4 clients unthrottled | 982 tps | 127 tps | 243 tps |
 
-With the SQLite file held in memory instead, in a separate run, the proxy took
-6.4 ms with 1 client and 5.6 ms with 4, at 712 tps. That shows where the time
-goes. **Do not run it that way:** a crash would lose pins.
+### Which disk
+The same machine has a second SATA SSD of another make. `dd` measured a synced
+4 KB write at 7.0 ms on it, against 6.0 ms on the first, yet with the SQLite
+store on it the proxy did much better. Two rounds agreed closely (the second is
+shown). Four clients, the same transaction, runs of 8 seconds:
 
-The PostgreSQL store had no standby and no network delay, so expect more from it
-in a real deployment, above all if commits wait for a synchronous standby. Disks
-that sync quickly should help either store; none was tried.
+| Pin store (SQLite) on | 1 client | 4 clients, one tenant | 4 clients, four tenants |
+|---|---|---|---|
+| First SSD (6.0 ms per synced write) | 53 tps, 19 ms | 120 tps, 33 ms | 119 tps, 34 ms |
+| Second SSD (7.0 ms per synced write) | 102 tps, 9.8 ms | 330 tps, 12 ms | 333 tps, 12 ms |
+| Held in memory | 167 tps, 6.0 ms | 716 tps, 5.6 ms | 714 tps, 5.6 ms |
+| Direct to the database | | 1041 tps, 3.8 ms | |
+
+The number of tenants made no difference: nothing is serialised per tenant. The
+in-memory row shows where the time goes. **Do not run it that way:** a crash
+would lose pins.
+
+**Check the disk's write cache.** Both SSDs had it switched off (`hdparm -W
+/dev/sdX` showed 0), so every write went straight to flash. The SQLite store
+made about 6 separate writes, some 65 KB, per transaction on either disk, and a
+write took about 3 ms on the first SSD and 1.5 ms on the second, which accounts
+for the difference between them. With the cache switched on for the first SSD,
+the kernel flushes it when the store syncs, and results were about twice as good:
+
+| First SSD | Cache off | Cache on |
+|---|---|---|
+| Synced 4 KB write by `dd` | 6.0 ms | 2.0 ms |
+| Direct to the database, 4 clients | 1041 tps, 3.8 ms | 2475 tps, 1.6 ms |
+| Proxy, 1 client | 53 tps, 19 ms | 114 tps, 8.8 ms |
+| Proxy, 4 clients, one tenant | 120 tps, 33 ms | 324 tps, 12.3 ms |
+
+The database itself was 2.4 times faster too. Writing to flash with the cache on
+and honouring flushes is the normal way to run a drive, but a drive without
+power-loss protection may still lose what it acknowledged if the cache is not
+flushed; a power cut was not tested.
+
+With the cache on for both SSDs, the two disks gave about the same results with
+either store. Two rounds agreed closely (the second is shown). Runs of 8 seconds;
+the 16 clients were spread over four tenants:
+
+| Pin store on | 1 client | 4 clients | 16 clients |
+|---|---|---|---|
+| SQLite, first SSD | 115 tps, 8.7 ms | 328 tps, 12.2 ms | 948 tps, 16.9 ms |
+| SQLite, second SSD | 119 tps, 8.4 ms | 370 tps, 10.8 ms | 1028 tps, 15.6 ms |
+| PostgreSQL, first SSD | 121 tps, 8.2 ms | 479 tps, 8.3 ms | 716 tps, 22.3 ms |
+| PostgreSQL, second SSD | 113 tps, 8.9 ms | 576 tps, 6.9 ms | 805 tps, 19.9 ms |
+
+Neither store was better throughout: PostgreSQL did better with 4 clients and
+SQLite with 16.
+
+### With a standby
+The PostgreSQL store with a streaming standby, the primary on the first SSD and
+the standby on the second, both containers on the same machine, so with no
+network delay. The standby was asynchronous or synchronous
+(`synchronous_standby_names`), checked before each run. Three rounds each, in
+alternating order, SSD write caches on, 8-second runs, 16 clients spread over
+four tenants:
+
+| Clients | Standby asynchronous | Standby synchronous |
+|---|---|---|
+| 1 | 121 to 122 tps, 8.2 to 8.3 ms | 77 to 98 tps, 10.2 to 13.0 ms |
+| 4 | 456 to 460 tps, 8.7 to 8.8 ms | 363 to 365 tps, 10.9 to 11.0 ms |
+| 16 | 644 to 671 tps, 23.8 to 24.9 ms | 428 to 553 tps, 28.9 to 37.4 ms |
+
+A synchronous standby cost about 20% of the throughput with 1 and 4 clients,
+and 15% to 35% with 16, where the results varied widely. A standby on another
+machine will cost more, because each commit then waits for the network too. With
+4 clients the synchronous PostgreSQL store was about as fast as the SQLite store
+(363 against 328 to 370 tps); with 16, SQLite was ahead (about 950 to 1030 tps).
+No proxy errors were logged.
+
+### Load ceiling
+Measured on 0.28.3 on one machine, SSD write caches on, 8-second runs, the
+clients spread over four tenants. The PostgreSQL store had an asynchronous
+standby; the SQLite store was kept in memory, so it shows the proxy without a
+slow disk. Each level started with an emptied table:
+
+| Clients | Direct | PostgreSQL store | SQLite store in memory |
+|---|---|---|---|
+| 4 | 2452 tps, 1.6 ms | 526 tps, 7.6 ms | 975 tps, 4.1 ms |
+| 16 | 7437 tps, 2.2 ms | 665 tps, 24.1 ms | 1474 tps, 10.9 ms |
+| 64 | 9748 tps, 6.6 ms | 614 tps, 104 ms | 1625 tps, 39.4 ms |
+| 128 | 8948 tps, 14.3 ms | 596 tps, 215 ms | 1606 tps, 79.7 ms |
+| 200 | 8769 tps, 22.8 ms | 536 tps, 373 ms | 1598 tps, 125 ms |
+
+Throughput through the proxy stopped rising at about 16 clients, at about 600
+to 660 tps with the PostgreSQL store and about 1600 tps with the store in
+memory. Above that, more clients only wait longer. No transaction failed and the
+proxy logged no errors, even with 200 clients. During a run with 64 clients the
+proxy used about 90% of one CPU core.
+
+The limit is not the number of connections to each cluster. With `-max-conns`
+at 20, 50, 100 and 200, throughput stayed the same within a few percent at 16,
+64 and 200 clients, for both stores. The proxy used about 75% to 85% of one core
+with the PostgreSQL store and about 1.2 to 1.3 cores with the store in memory.
+The cause has not been found.
+
+### Failover under load
+Measured on 0.28.3. The PostgreSQL store had a synchronous standby, and the
+proxy's store DSN named both servers with `target_session_attrs=read-write`.
+Sixteen clients over four tenants ran the insert transaction in 1-second
+pgbench runs. The primary was killed and the standby promoted 1.2 seconds later.
+
+- No transactions completed for about 3 seconds; clients saw connection errors.
+- The proxy kept running and recovered without a restart, logging "end of
+  transaction recorded after retrying" for transactions caught by the failover.
+- The clients counted 24,495 committed transactions, and blue held exactly
+  24,495 rows: none lost, none added.
+- Throughput afterwards was higher (about 800 against 530 a second), as the
+  promoted server had no synchronous standby of its own.
 
 ### Across two machines
 Measured on 0.28.1 with the SQLite store. The proxy and the load ran on one

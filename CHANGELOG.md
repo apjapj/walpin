@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.29.0 - 2026-12-10
+### Added
+- `walpin proxy -max-conns`: the most connections the proxy keeps to each
+  cluster, 1 to 10000, default 20 as before.
+
+### Changed
+- Documentation: raising `-max-conns` did not raise the proxy's load ceiling;
+  psycopg, node-postgres and lib/pq checked by hand through the proxy. Details in
+  `docs/proxy.md`.
+
+## 0.28.6 - 2026-12-10
+### Changed
+- Documentation: the proxy's load ceiling (about 600 to 660 tps with the
+  PostgreSQL store, about 1600 tps with the store in memory, no errors up to 200
+  clients) and a failover of the PostgreSQL store under load (about 3 seconds
+  without transactions, none lost). Measurements in `docs/proxy.md`.
+
+## 0.28.5 - 2026-12-10
+### Changed
+- Documentation: check the pin store disk's write cache. With it off, the SQLite
+  store made about 6 slow writes per transaction; switching it on roughly
+  doubled the proxy's throughput on one SSD. Measurements in `docs/proxy.md`,
+  including both stores on two SSDs and the PostgreSQL store with a standby.
+
+## 0.28.4 - 2026-12-10
+### Changed
+- Documentation: the proxy's cost depends on the pin store's disk, and a plain
+  synced-write test did not predict which disk would do better. Measurements on
+  two SSDs and in memory in `docs/proxy.md`.
+
 ## 0.28.3 - 2026-12-09
 ### Changed
 - Documentation: the proxy's overhead depends mainly on the pin store's disk;

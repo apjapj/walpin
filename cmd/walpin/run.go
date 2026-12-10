@@ -219,6 +219,7 @@ func proxyCmd(args []string) int {
 	metrics := fs.String("metrics-listen", "", "host:port to serve /metrics, /healthz and /readyz on; no authentication, so keep it private")
 	shutdownTimeout := fs.Duration("shutdown-timeout", 30*time.Second, "on SIGTERM, how long transactions in flight may finish before the proxy exits anyway")
 	lease := fs.Duration("lease-ttl", 10*time.Second, "how long a heartbeat keeps this proxy alive; after that the runner reaps it")
+	maxConns := fs.Int("max-conns", 20, "most connections the proxy keeps to each cluster, shared by all clients")
 	allowIgnored := fs.Bool("allow-ignored-settings", false, "let in clients that ask for connection settings the proxy cannot apply, with a warning, instead of refusing them")
 	fs.Parse(args)
 	if *blue == "" {
@@ -229,6 +230,10 @@ func proxyCmd(args []string) int {
 	}
 	if err := store.check(); err != nil {
 		fmt.Fprintln(os.Stderr, "walpin proxy:", err)
+		return 2
+	}
+	if *maxConns < 1 || *maxConns > 10000 {
+		fmt.Fprintln(os.Stderr, "walpin proxy: -max-conns must be 1 to 10000")
 		return 2
 	}
 	if *blue == "" || *green == "" || *tenants == "" || *percent < 0 || *percent > 100 {
@@ -291,6 +296,7 @@ func proxyCmd(args []string) int {
 		Logf:      log.Printf,
 
 		AllowIgnoredSettings: *allowIgnored,
+		MaxConns:             int32(*maxConns),
 	})
 	if err != nil {
 		log.Printf("walpin proxy: %v", err)
