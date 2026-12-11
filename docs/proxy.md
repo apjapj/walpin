@@ -269,8 +269,8 @@ four tenants:
 | 16 | 644 to 671 tps, 23.8 to 24.9 ms | 428 to 553 tps, 28.9 to 37.4 ms |
 
 A synchronous standby cost about 20% of the throughput with 1 and 4 clients,
-and 15% to 35% with 16, where the results varied widely. A standby on another
-machine will cost more, because each commit then waits for the network too. With
+and 15% to 35% with 16, where the results varied widely. For a standby on
+another machine, see [Across two machines](#across-two-machines). With
 4 clients the synchronous PostgreSQL store was about as fast as the SQLite store
 (363 against 328 to 370 tps); with 16, SQLite was ahead (about 950 to 1030 tps).
 No proxy errors were logged.
@@ -349,20 +349,56 @@ pgbench runs. The primary was killed and the standby promoted 1.2 seconds later.
   promoted server had no synchronous standby of its own.
 
 ### Across two machines
-Measured on 0.28.1 with the SQLite store. The proxy and the load ran on one
-machine and blue, limited to one CPU, on another (0.3 ms ping). The insert
+Measured on 0.30.0. blue and green, each limited to one CPU, ran on one machine
+and the proxy and the load on another (0.2 to 0.3 ms ping). The insert
 transaction was sent straight to blue and through the proxy for one tenant at
 50 tps each, while another 48 tps went through the proxy, spread over four
-tenants, and blue took 200 tps of background load. Medians over 40 runs of 6
-seconds: **2.7 ms direct, 45.9 ms through the proxy.** One run averaged almost 3
-seconds, which has not been explained. 0.20.1, measured alternately, gave the
-same median (46.0 ms).
+tenants, and blue took 200 tps of background load. blue's table was emptied
+before every 6-second run.
+
+With the SQLite store on the proxy's quiet machine, medians over 40 runs:
+**3.8 ms direct, 15.9 ms through the proxy** (16.7 ms for four tenants). The
+slowest run averaged 34 ms; none failed.
+
+**A busy store disk.** With the proxy on a machine whose disk was busy with other
+work, the median through the proxy rose to 159 ms and one run averaged 3.0
+seconds, while direct stayed at 6.2 ms. Each transaction waits for two synced
+store writes; when those are slow, one tenant's transactions queue behind each
+other, and in that run the proxy served about 10 of the 50 tps offered. With
+the store in memory on the same machine the median was 17.5 ms. This explains a
+3-second run seen on 0.28.1. Freezing blue for 1 second raised a run's mean by a
+few hundred milliseconds at most, for direct and the proxy alike.
+
+**A PostgreSQL store with a standby on another machine.** The store's primary
+ran next to the proxy and its streaming standby on the clusters' machine. Same
+load, two rounds of 15 runs, alternating. Medians through the proxy, one tenant:
+
+| Round | Standby asynchronous | Standby synchronous |
+|---|---|---|
+| 1 | 13.7 ms | 15.7 ms |
+| 2 | 14.0 ms | 17.2 ms |
+
+A synchronous standby across the network added about 2 to 3 ms per transaction.
+Throughput at full load was not measured this way.
+
+**Failover of that store.** The store DSN listed both hosts with
+`target_session_attrs=read-write`. Sixteen clients over four tenants ran the
+insert transaction; the store primary was killed and the standby promoted 2.1
+seconds later.
+
+- No transactions completed until the promotion; they resumed within the next
+  second. The proxy logged "pin stays, retrying", then "end of transaction
+  recorded after retrying", and followed the DSN to the promoted server without
+  a restart.
+- The clients counted 12,232 committed transactions, and blue held exactly
+  12,232 rows: none lost, none added.
 
 Figures published here before 0.28.2 are withdrawn. The benchmark's table grew
 from run to run, and its query scanned all of it, which distorted the results.
 That includes the claim that 0.28.0 added more than 0.20.1.
 
-Measure your own workload, on the disk that will hold the store.
+Measure your own workload, on the disk that will hold the store, and keep that
+disk free of other heavy work.
 
 ## Session state is not kept
 Transactions from different clients, and different tenants, share server

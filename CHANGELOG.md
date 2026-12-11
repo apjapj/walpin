@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.30.1 - 2026-12-11
+### Documentation
+- `docs/proxy.md`, cost across two machines: new measurements on 0.30.0 (3.8 ms
+  direct, 15.9 ms through the proxy). The unexplained 3-second run is explained:
+  the store's synced writes on a busy disk. A PostgreSQL store with a standby on
+  another machine: a synchronous standby adds about 2 to 3 ms, and a store
+  failover to it lost no transaction.
+
 ## 0.30.0 - 2026-12-10
 ### Changed
 - PostgreSQL pin store: a transaction's two store writes are each one statement,
