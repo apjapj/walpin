@@ -8,6 +8,24 @@
 
 Every backend must pass `internal/pin/pintest`.
 
+## Which store?
+
+Use **PostgreSQL** if you run more than one proxy host, or if the proxy host must
+be replaceable without losing the pins. Use **SQLite** for one proxy host.
+
+- Speed is not the reason to choose. With the 0.30 store pool, the SQLite store
+  was as fast as a synchronous PostgreSQL store at 1 to 16 clients and faster at
+  64 (see [cost](proxy.md#cost)). The PostgreSQL store pays for its network hop
+  and its standby; SQLite pays for sharing one file.
+- Where they differ is reach. A SQLite file serves the processes on one host
+  only, so the proxy is a single point of failure for the pins. PostgreSQL
+  serves several proxies and survives the loss of a host.
+- On one host the proxy, runner and heartbeat take turns on the file. Since
+  0.31.1 they queue fairly, but a process still waits for the others' commits.
+  A write that waits 500 ms is logged (at most every 10 seconds); one that waits
+  5 seconds fails. If you see that message, the file is too busy for SQLite.
+
+
 ## SQLite
 
 ```go

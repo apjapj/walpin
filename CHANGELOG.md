@@ -12,6 +12,10 @@
   it has had its turn. Busy-tenant drain test on idle hardware, 18 to 18, eight
   runs: 5 failed before, 0 after, SQLITE_BUSY lines 17 before, 0 after. No change
   to the file format; the two lock files are created on open.
+- The SQLite store logs, at most every 10 seconds, when a write waited 500 ms or
+  more for the file lock.
+### Documentation
+- `docs/pin-store.md`: "Which store?".
 
 ## 0.31.0 - 2026-12-11
 ### Changed

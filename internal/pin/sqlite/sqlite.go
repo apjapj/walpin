@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"math"
 	"math/rand/v2"
 	"net/url"
@@ -58,6 +59,7 @@ type Store struct {
 	now     func() time.Time
 
 	gate     *gate
+	lastWarn time.Time // when a slow write was last logged; only the writer goroutine uses it
 	jobs     chan *job
 	stop     chan struct{}
 	finished chan struct{}
@@ -225,12 +227,14 @@ func (s *Store) commit(batch []*job) {
 			j.done <- err
 		}
 	}
+	waitStart := time.Now()
 	if err := s.gate.enter(); err != nil {
 		fail(fmt.Errorf("pin store: %w", err))
 		return
 	}
 	defer s.gate.leave()
 	tx, err := s.db.BeginTx(context.Background(), nil)
+	s.warnSlow(time.Since(waitStart))
 	if err != nil {
 		fail(fmt.Errorf("pin store: %w", err))
 		return
@@ -264,6 +268,21 @@ func (s *Store) commit(batch []*job) {
 	for i, j := range batch {
 		j.done <- results[i]
 	}
+}
+
+// slowWait is how long a write may wait for the file before it is logged.
+const slowWait = 500 * time.Millisecond
+
+// warnSlow logs, at most every 10 seconds, that this process waited a long time
+// for the pin file's write lock. Another process is writing a lot: with the
+// 5 second busy timeout a longer wait fails. Heavy write load is where a
+// PostgreSQL store, which many writers can share, is the better choice.
+func (s *Store) warnSlow(wait time.Duration) {
+	if wait < slowWait || time.Since(s.lastWarn) < 10*time.Second {
+		return
+	}
+	s.lastWarn = time.Now()
+	log.Printf("pin store: waited %v for the SQLite write lock; the file is busy (consider the PostgreSQL pin store)", wait.Round(time.Millisecond))
 }
 
 var errHeld = errors.New("held by drain")
