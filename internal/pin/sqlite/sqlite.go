@@ -57,6 +57,7 @@ type Store struct {
 	minHold time.Duration
 	now     func() time.Time
 
+	gate     *gate
 	jobs     chan *job
 	stop     chan struct{}
 	finished chan struct{}
@@ -143,7 +144,12 @@ func Open(ctx context.Context, path string, minHold time.Duration, now func() ti
 	if now == nil {
 		now = time.Now
 	}
-	s := &Store{db: db, holder: pin.NewHolderID(), minHold: minHold, now: now,
+	g, err := openGate(path)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("pin store: %w", err)
+	}
+	s := &Store{db: db, gate: g, holder: pin.NewHolderID(), minHold: minHold, now: now,
 		jobs: make(chan *job), stop: make(chan struct{}), finished: make(chan struct{})}
 	go s.writer()
 	return s, nil
@@ -153,7 +159,7 @@ func Open(ctx context.Context, path string, minHold time.Duration, now func() ti
 func (s *Store) Close() error {
 	s.closing.Do(func() { close(s.stop) })
 	<-s.finished
-	return s.db.Close()
+	return errors.Join(s.db.Close(), s.gate.close())
 }
 
 // job is one write waiting for the batch writer.
@@ -219,6 +225,11 @@ func (s *Store) commit(batch []*job) {
 			j.done <- err
 		}
 	}
+	if err := s.gate.enter(); err != nil {
+		fail(fmt.Errorf("pin store: %w", err))
+		return
+	}
+	defer s.gate.leave()
 	tx, err := s.db.BeginTx(context.Background(), nil)
 	if err != nil {
 		fail(fmt.Errorf("pin store: %w", err))

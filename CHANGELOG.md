@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.31.1 - 2026-12-11
+### Fixed
+- **The SQLite pin store no longer starves the runner and heartbeat.** SQLite
+  makes a process that wants the write lock poll for it (sleeping up to 100 ms),
+  while the proxy, writing in a tight loop, took the lock again within
+  microseconds, so the runner's release and the heartbeat failed with
+  `database is locked` after the 5 s busy timeout and drains were cancelled. Writers now
+  pass a turnstile of two `flock` files beside the pin file (`.turn`, `.gate`):
+  a process that waits holds the turn, so the holder cannot write again before
+  it has had its turn. Busy-tenant drain test on idle hardware, 18 to 18, eight
+  runs: 5 failed before, 0 after, SQLITE_BUSY lines 17 before, 0 after. No change
+  to the file format; the two lock files are created on open.
+
 ## 0.31.0 - 2026-12-11
 ### Changed
 - **The PostgreSQL pin store's pool has at least 32 connections, not 8**
