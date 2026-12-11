@@ -2,6 +2,9 @@
 """Draw the walpin explainer animation: walpin.gif and walpin.png (animated).
 
 Usage: python3 docs/animation/make.py [outdir]   (needs Pillow and DejaVu fonts)
+Environment (for rendering video): WALPIN_SCALE=2 draws at 1920x1080 (all
+coordinates below stay in 960x540 units), WALPIN_FINE=1 uses more, shorter
+frames for the moving parts, WALPIN_NOSAVE=1 skips writing the GIF and PNG.
 One short sentence per scene. Frames are drawn with plain shapes, no assets
 except the mascot in docs/mascot/mascot-512.png.
 """
@@ -10,6 +13,8 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 W, H = 960, 540
+S = int(os.environ.get("WALPIN_SCALE", "1"))
+FINE = bool(os.environ.get("WALPIN_FINE"))
 BG = (247, 250, 252)
 INK = (27, 42, 58)
 MUTED = (120, 135, 152)
@@ -25,7 +30,32 @@ BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 
 def font(size, bold=False):
-    return ImageFont.truetype(BOLD if bold else FONT, size)
+    return ImageFont.truetype(BOLD if bold else FONT, size * S)
+
+
+def _sc(v):
+    if isinstance(v, (tuple, list)):
+        return type(v)(_sc(x) for x in v)
+    return v * S
+
+
+class Scaled:
+    """ImageDraw that takes 960x540 coordinates and draws them S times larger."""
+
+    def __init__(self, d):
+        self.d = d
+
+    def rounded_rectangle(self, xy, radius=0, fill=None, outline=None, width=1):
+        self.d.rounded_rectangle(_sc(xy), radius=radius * S, fill=fill, outline=outline, width=width * S)
+
+    def ellipse(self, xy, fill=None, outline=None, width=1):
+        self.d.ellipse(_sc(xy), fill=fill, outline=outline, width=width * S)
+
+    def line(self, xy, fill=None, width=1):
+        self.d.line(_sc(xy), fill=fill, width=width * S)
+
+    def text(self, xy, text, font=None, fill=None, anchor=None):
+        self.d.text(_sc(xy), text, font=font, fill=fill, anchor=anchor)
 
 
 # Layout: app on the left, walpin in the middle, blue above and green below on the right.
@@ -71,10 +101,17 @@ def arrow(d, a, b, color=MUTED, width=4, dashed=False):
         d.line([b, (x2 - 16 * math.cos(ang + s), y2 - 16 * math.sin(ang + s))], fill=color, width=width)
 
 
+def fit(text, size, bold=False, maxw=900):
+    """A font of at most `size` whose text is no wider than maxw (960x540 units)."""
+    f = font(size, bold)
+    w = f.getlength(text) / S
+    return f if w <= maxw else font(size * maxw / w, bold)
+
+
 def caption(d, text, small=None):
-    d.text((W // 2, 60), text, font=font(38, True), fill=INK, anchor="mm")
+    d.text((W // 2, 60), text, font=fit(text, 38, True), fill=INK, anchor="mm")
     if small:
-        d.text((W // 2, 105), small, font=font(22), fill=MUTED, anchor="mm")
+        d.text((W // 2, 105), small, font=fit(small, 22), fill=MUTED, anchor="mm")
 
 
 def pin(d, x, y, s=1.0):
@@ -107,8 +144,8 @@ def diagram(d, blue_lsn=None, green_lsn=None, repl=True, links=True, tenant_colo
 
 
 def new():
-    im = Image.new("RGB", (W, H), BG)
-    return im, ImageDraw.Draw(im)
+    im = Image.new("RGB", (W * S, H * S), BG)
+    return im, Scaled(ImageDraw.Draw(im))
 
 
 frames, durations = [], []
@@ -127,13 +164,19 @@ def hold(build, ms):
 
 # 1. Title
 mascot = Image.open(os.path.join(here, "..", "mascot", "mascot-512.png")).convert("RGBA")
-mascot.thumbnail((300, 300))
+# The mascot file has an opaque white background; make the part connected to the
+# corners transparent so no white box shows on the slide.
+for _corner in ((0, 0), (mascot.width - 1, 0), (0, mascot.height - 1), (mascot.width - 1, mascot.height - 1)):
+    ImageDraw.floodfill(mascot, _corner, BG + (0,), thresh=40)
+_r = min(300 * S / mascot.width, 300 * S / mascot.height)
+mascot = mascot.resize((round(mascot.width * _r), round(mascot.height * _r)), Image.LANCZOS)
 
 
 def s_title(d, im):
     d.text((W // 2, 120), "walpin", font=font(72, True), fill=INK, anchor="mm")
-    d.text((W // 2, 195), "Move a database a few tenants at a time.", font=font(30), fill=MUTED, anchor="mm")
-    im.paste(mascot, ((W - mascot.width) // 2, 240), mascot)
+    t1 = "Move your PostgreSQL database a few tenants at a time."
+    d.text((W // 2, 190), t1, font=fit(t1, 30), fill=MUTED, anchor="mm")
+    im.paste(mascot, ((W * S - mascot.width) // 2, 240 * S), mascot)
 
 
 hold(s_title, 2200)
@@ -145,35 +188,37 @@ hold(lambda d, im: (caption(d, "walpin sits between your app and your databases.
 hold(lambda d, im: (caption(d, "You have an old database and a new one."), diagram(d, repl=True)), 2400)
 
 # 4. Ramp
-for i in range(0, 13):
+STEPS = 36 if FINE else 12
+for i in range(0, STEPS + 1):
     def s(d, im, i=i):
         caption(d, "Tenants move over a few at a time.")
-        moved = i // 2
+        moved = i * 6 // STEPS
         cols = [GREEN if k < moved else BLUE for k in range(6)]
         diagram(d, tenant_colors=cols)
         x0, x1 = 300, 660
         d.rounded_rectangle((x0, 450, x1, 470), radius=10, fill=GREY)
         if i:
-            d.rounded_rectangle((x0, 450, x0 + (x1 - x0) * i // 12, 470), radius=10, fill=GREEN)
-        d.text((W // 2, 500), f"{i * 100 // 12}% on green", font=font(22, True), fill=INK, anchor="mm")
+            d.rounded_rectangle((x0, 450, x0 + (x1 - x0) * i // STEPS, 470), radius=10, fill=GREEN)
+        d.text((W // 2, 500), f"{i * 100 // STEPS}% on green", font=font(22, True), fill=INK, anchor="mm")
     im, d = new()
     s(d, im)
-    add(im, 200 if i < 12 else 1200)
+    add(im, (70 if FINE else 200) if i < STEPS else 1200)
 
 # 5. The problem: replication takes a moment
-for i in range(0, 8):
+MOVE = 16 if FINE else 4
+for i in range(0, MOVE + 4):
     def s(d, im, i=i):
         caption(d, "But replication takes a moment.", "A new write has not reached green yet.")
-        diagram(d, blue_lsn=42 if i >= 5 else 41, green_lsn=41, tenant_colors=[BLUE] * 6)
-        if i < 5:
-            t = i / 4
+        diagram(d, blue_lsn=42 if i > MOVE else 41, green_lsn=41, tenant_colors=[BLUE] * 6)
+        if i <= MOVE:
+            t = i / MOVE
             x = WAL[2] + 10 + (BLU[0] - WAL[2] - 40) * t
             y = (WAL[1] + 30) + (mid(BLU)[1] - WAL[1] - 20) * t
             d.ellipse((x - 9, y - 9, x + 9, y + 9), fill=PIN)
             d.text((x, y - 24), "write", font=font(16, True), fill=PIN, anchor="mm")
     im, d = new()
     s(d, im)
-    add(im, 250 if i < 7 else 1200)
+    add(im, (70 if FINE else 250) if i < MOVE + 3 else 1200)
 
 # 6. The pin
 hold(lambda d, im: (caption(d, "So walpin pins the tenant to blue.", "Reads follow the write."),
@@ -219,10 +264,11 @@ def s_end(d, im):
 
 hold(s_end, 3200)
 
-out = sys.argv[1] if len(sys.argv) > 1 else here
-os.makedirs(out, exist_ok=True)
-frames[0].save(os.path.join(out, "walpin.gif"), save_all=True, append_images=frames[1:],
-               duration=durations, loop=0, optimize=True)
-frames[0].save(os.path.join(out, "walpin.png"), format="PNG", save_all=True, append_images=frames[1:],
-               duration=durations, loop=0)
-print(len(frames), "frames,", sum(durations) / 1000, "s")
+if not os.environ.get("WALPIN_NOSAVE"):
+    out = sys.argv[1] if len(sys.argv) > 1 else here
+    os.makedirs(out, exist_ok=True)
+    frames[0].save(os.path.join(out, "walpin.gif"), save_all=True, append_images=frames[1:],
+                   duration=durations, loop=0, optimize=True)
+    frames[0].save(os.path.join(out, "walpin.png"), format="PNG", save_all=True, append_images=frames[1:],
+                   duration=durations, loop=0)
+    print(len(frames), "frames,", sum(durations) / 1000, "s")
