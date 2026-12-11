@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.30.0 - 2026-12-10
+### Changed
+- PostgreSQL pin store: a transaction's two store writes are each one statement,
+  so a proxy transaction makes 2 round trips to the store instead of 10. Its
+  connection pool has at least 8 connections unless `pool_max_conns` is set, and
+  its connections use read committed whatever the server's default. Measured on
+  one machine: about 15% more throughput with 1 client and 35% to 40% more with
+  16 and 64, with less proxy CPU. Figures in `docs/proxy.md`.
+
 ## 0.29.1 - 2026-12-10
 ### Added
 - `test/drivers/run.sh` also runs psycopg 3.3.10, node-postgres 8.23.1 and

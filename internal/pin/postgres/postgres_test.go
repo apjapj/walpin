@@ -282,3 +282,48 @@ func BenchmarkBeginComplete(b *testing.B) {
 		}
 	}
 }
+
+// The pool has at least defaultPoolSize connections unless the connection
+// string says otherwise, and single statements run at read committed even when
+// the server's default is stricter.
+func TestPoolSizeAndIsolation(t *testing.T) {
+	dsn := newStore(t)
+	s := mustOpen(t, dsn, 0, nil)
+	if got := s.pool.Config().MaxConns; got < defaultPoolSize {
+		t.Errorf("MaxConns = %d, want at least %d", got, defaultPoolSize)
+	}
+	var iso string
+	if err := s.pool.QueryRow(context.Background(), "SHOW transaction_isolation").Scan(&iso); err != nil || iso != "read committed" {
+		t.Errorf("isolation = %q, %v", iso, err)
+	}
+	if got := mustOpen(t, dsn+" pool_max_conns=3", 0, nil).pool.Config().MaxConns; got != 3 {
+		t.Errorf("with pool_max_conns=3, MaxConns = %d", got)
+	}
+}
+
+// An unknown token leaves the pin as it was: the record is deleted and the pin
+// advanced in one statement, or neither.
+func TestCompleteWithUnknownTokenChangesNothing(t *testing.T) {
+	ctx := context.Background()
+	s := mustOpen(t, newStore(t), 0, nil)
+	_, tok, _, err := s.BeginEpoch(ctx, "acme", pin.Blue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Complete(ctx, "acme", tok+1000, 77); !errors.Is(err, pin.ErrUnknownToken) {
+		t.Fatalf("Complete with a wrong token = %v", err)
+	}
+	var lsn int64
+	if err := s.pool.QueryRow(ctx, "SELECT lsn FROM walpin_store.pins WHERE tenant = 'acme'").Scan(&lsn); err != nil || lsn != 0 {
+		t.Fatalf("lsn = %d, %v; want 0", lsn, err)
+	}
+	if err := s.Complete(ctx, "acme", tok, 77); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.pool.QueryRow(ctx, "SELECT lsn FROM walpin_store.pins WHERE tenant = 'acme'").Scan(&lsn); err != nil || lsn != 77 {
+		t.Fatalf("lsn = %d, %v; want 77", lsn, err)
+	}
+	if err := s.Complete(ctx, "acme", tok, 99); !errors.Is(err, pin.ErrUnknownToken) {
+		t.Fatalf("second Complete = %v", err)
+	}
+}

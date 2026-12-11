@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -34,6 +35,9 @@ const (
 	schemaVersion = 1
 	drainPoll     = 10 * time.Millisecond
 	maxAttempts   = 5
+	// defaultPoolSize is the least number of store connections, unless the
+	// connection string sets pool_max_conns.
+	defaultPoolSize = 8
 )
 
 // DefaultTimeout bounds each call to the store unless WithTimeout says
@@ -103,6 +107,14 @@ func connect(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 		// The parser's error can repeat the string, password included.
 		return nil, errors.New("pin store: invalid connection string")
 	}
+	// Every proxy transaction waits for two store writes; pgx's default pool
+	// (the larger of 4 and the CPU count) was the first limit under load.
+	if !strings.Contains(dsn, "pool_max_conns") && cfg.MaxConns < defaultPoolSize {
+		cfg.MaxConns = defaultPoolSize
+	}
+	// Single-statement writes run in their own transaction; make it the same
+	// isolation level as the others whatever the server's default.
+	cfg.ConnConfig.RuntimeParams["default_transaction_isolation"] = "read committed"
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("pin store: %w", err)
@@ -196,11 +208,35 @@ func (s *Store) write(ctx context.Context, f func(pgx.Tx) error) (err error) {
 	defer cancel()
 	for range maxAttempts {
 		err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, f)
-		var pe *pgconn.PgError
-		if !errors.As(err, &pe) || pe.Code != "40P01" && pe.Code != "40001" {
+		if !victim(err) {
 			break
 		}
 	}
+	return wrap(err)
+}
+
+// statement runs f, which sends one statement, as its own transaction: one
+// round trip instead of four or more. Retried like write.
+func (s *Store) statement(ctx context.Context, f func(context.Context, *pgxpool.Pool) error) (err error) {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	for range maxAttempts {
+		err = f(ctx, s.pool)
+		if !victim(err) {
+			break
+		}
+	}
+	return wrap(err)
+}
+
+// victim says the server rolled the transaction back to break a deadlock or a
+// serialization failure, so it may be run again.
+func victim(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && (pe.Code == "40P01" || pe.Code == "40001")
+}
+
+func wrap(err error) error {
 	switch {
 	case err == nil, errors.Is(err, errHeld), errors.Is(err, errRetry), errors.Is(err, pin.ErrFenced),
 		errors.Is(err, pin.ErrUnknownToken), errors.Is(err, pin.ErrDraining), errors.Is(err, pin.ErrNotCondemned):
@@ -235,45 +271,70 @@ func (s *Store) Begin(ctx context.Context, tenant string, preferred pin.Cluster)
 	return owner, tok, err
 }
 
+// beginEpoch, in one statement: refuse a condemned holder, create the pin if
+// there is none, read it with a key-share lock (so StartDrain cannot take FOR
+// UPDATE meanwhile), and record the transaction unless a drain is set. The
+// pin's row comes from the insert's RETURNING if this statement created it, or
+// from the locking read if it was there before. No row means it changed under
+// this statement; the caller tries again.
+const beginEpoch = `WITH c AS (
+  SELECT condemned FROM walpin_store.holders WHERE id = $3 FOR KEY SHARE
+), i AS (
+  INSERT INTO walpin_store.pins (tenant, owner)
+  SELECT $1, $2 WHERE NOT coalesce((SELECT condemned FROM c), false)
+  ON CONFLICT (tenant) DO NOTHING
+  RETURNING owner, drain_id, drain_until
+), e AS (
+  SELECT owner, drain_id, drain_until FROM walpin_store.pins WHERE tenant = $1 FOR KEY SHARE
+), p AS (
+  SELECT * FROM i UNION ALL SELECT * FROM e
+), n AS (
+  INSERT INTO walpin_store.txns (tenant, holder, started)
+  SELECT $1, $3, $4 FROM p
+  WHERE p.drain_id = 0 AND NOT coalesce((SELECT condemned FROM c), false)
+  RETURNING id
+)
+SELECT coalesce((SELECT condemned FROM c), false), p.owner IS NOT NULL, coalesce(p.owner, ''),
+  coalesce(p.drain_id, 0), coalesce(p.drain_until, 0), (SELECT id FROM n), ` + epochColumns + `
+FROM (SELECT 1) one LEFT JOIN p ON true`
+
 // BeginEpoch implements pin.Epochal.
 func (s *Store) BeginEpoch(ctx context.Context, tenant string, preferred pin.Cluster) (pin.Cluster, pin.Token, pin.Epoch, error) {
 	for {
 		var owner pin.Cluster
 		var epoch pin.Epoch
 		var id, expired int64
-		err := s.write(ctx, func(tx pgx.Tx) error {
-			expired = 0
-			if err := s.refuseCondemned(ctx, tx); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, "INSERT INTO walpin_store.pins (tenant, owner) VALUES ($1, $2)"+
-				" ON CONFLICT (tenant) DO NOTHING", tenant, string(preferred)); err != nil {
-				return err
-			}
-			now := s.now().UnixNano()
-			var drain, until int64
-			err := tx.QueryRow(ctx, "SELECT owner, drain_id, drain_until, "+epochColumns+" FROM walpin_store.pins"+
-				" WHERE tenant = $1 FOR KEY SHARE", tenant).Scan(&owner, &drain, &until, &epoch.System, &epoch.Timeline)
+		var condemned, found bool
+		var drain, until int64
+		var tok *int64
+		now := s.now().UnixNano()
+		err := s.statement(ctx, func(ctx context.Context, q *pgxpool.Pool) error {
+			err := q.QueryRow(ctx, beginEpoch, tenant, string(preferred), string(s.holder), now).
+				Scan(&condemned, &found, &owner, &drain, &until, &tok, &epoch.System, &epoch.Timeline)
 			if errors.Is(err, pgx.ErrNoRows) {
-				return errRetry // released between the two statements
+				return errRetry // the pin was released or inserted elsewhere meanwhile
 			}
-			if err != nil {
-				return err
-			}
-			// A locking read returns the newest committed row, and StartDrain
-			// cannot take FOR UPDATE while this lock is held.
-			if drain != 0 && now < until {
-				return errHeld
-			}
-			if drain != 0 {
-				// Clearing it here would upgrade a shared lock and invite
-				// deadlocks, so do it in its own transaction.
-				expired = drain
-				return errRetry
-			}
-			return tx.QueryRow(ctx, "INSERT INTO walpin_store.txns (tenant, holder, started) VALUES ($1, $2, $3) RETURNING id",
-				tenant, string(s.holder), now).Scan(&id)
+			return err
 		})
+		expired = 0
+		switch {
+		case err != nil:
+		case condemned:
+			err = pin.ErrFenced
+		case !found:
+			err = errRetry
+		case drain != 0 && now < until:
+			err = errHeld
+		case drain != 0:
+			// Clearing it here would have upgraded a shared lock and invited
+			// deadlocks, so it is done on its own.
+			expired = drain
+			err = errRetry
+		case tok == nil:
+			err = errors.New("pin store: no transaction recorded")
+		default:
+			id = *tok
+		}
 		switch {
 		case err == nil:
 			return owner, pin.Token(id), epoch, nil
@@ -296,20 +357,6 @@ func (s *Store) BeginEpoch(ctx context.Context, tenant string, preferred pin.Clu
 			return "", 0, pin.Epoch{}, fmt.Errorf("waiting for drain of %q: %w", tenant, ctx.Err())
 		}
 	}
-}
-
-func (s *Store) refuseCondemned(ctx context.Context, tx pgx.Tx) error {
-	var condemned bool
-	err := tx.QueryRow(ctx, "SELECT condemned FROM walpin_store.holders WHERE id = $1 FOR KEY SHARE", string(s.holder)).Scan(&condemned)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return nil
-	case err != nil:
-		return err
-	case condemned:
-		return pin.ErrFenced
-	}
-	return nil
 }
 
 // deleteTxn matches the holder too: after a failover another proxy's record on
@@ -340,14 +387,28 @@ func (s *Store) Complete(ctx context.Context, tenant string, t pin.Token, lsn pi
 	if err != nil {
 		return err
 	}
-	return s.write(ctx, func(tx pgx.Tx) error {
-		// Pin first, then record; an unknown token rolls both back.
-		if _, err := tx.Exec(ctx, advance, v, s.now().UnixNano(), tenant); err != nil {
+	return s.statement(ctx, func(ctx context.Context, q *pgxpool.Pool) error {
+		var deleted bool
+		if err := q.QueryRow(ctx, complete, int64(t), tenant, string(s.holder), v, s.now().UnixNano()).Scan(&deleted); err != nil {
 			return err
 		}
-		return deleteTxn(ctx, tx, s.holder, tenant, t)
+		if !deleted {
+			return pin.ErrUnknownToken
+		}
+		return nil
 	})
 }
+
+// complete, in one statement: delete the transaction's record and, only if it
+// was there, advance the pin. An unknown token changes nothing. The holder is
+// matched too, as in deleteTxn.
+const complete = `WITH d AS (
+  DELETE FROM walpin_store.txns WHERE id = $1 AND tenant = $2 AND holder = $3 RETURNING 1
+), u AS (
+  UPDATE walpin_store.pins SET lsn = greatest(lsn, $4), last_write = $5
+  WHERE tenant = $2 AND EXISTS (SELECT 1 FROM d)
+)
+SELECT EXISTS (SELECT 1 FROM d)`
 
 // CompleteRead implements pin.Store.
 func (s *Store) CompleteRead(ctx context.Context, tenant string, t pin.Token) error {

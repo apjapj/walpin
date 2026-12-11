@@ -301,22 +301,38 @@ at 20, 50, 100 and 200, throughput stayed the same within a few percent at 16,
 over 1, 4, 16 or 64 tenants gave 496 to 662 tps with the PostgreSQL store and
 1545 to 1583 tps with the store in memory.
 
-Profiling the proxy showed two things:
+Profiling 0.29.1 showed two things:
 
 - With the PostgreSQL store, the proxy spent most of its waiting time for a
-  connection to the store. Its pool has pgx's default size, the larger of 4 and
-  the number of CPUs. `pool_max_conns` in the store's connection string changes
-  it: 8 connections gave about 750 tps against 640 with 4; 16, 32 and 64 gave no
-  more.
+  connection to the store. Its pool had pgx's default size, the larger of 4 and
+  the number of CPUs; 8 connections gave about 750 tps against 640 with 4, and
+  16, 32 and 64 gave no more.
 - About half the proxy's CPU time went to system calls, mostly network writes:
-  each store write is a short transaction of several round trips, and each client
-  transaction makes two.
+  each client transaction made two store transactions of 10 round trips in all.
 
-With the larger store pool the machine itself was the limit: its four cores were
-about 94% busy, shared by blue, the store server, the proxy and the load.
-Through the proxy, each transaction costs much more database work than direct,
-since blue runs the guard's statements and the store commits twice. Test on
-the machines you will use.
+0.30.0 changes both. The store pool has at least 8 connections, unless
+`pool_max_conns` in the store's connection string says otherwise, and each store
+write is one statement, so a client transaction makes 2 round trips to the store
+instead of 10. Same machine, PostgreSQL store, three rounds each in alternating
+order, the range shown:
+
+| Clients | 0.29.1 | 0.30.0, store pool 4 | 0.30.0 |
+|---|---|---|---|
+| 1 | 118 to 120 tps, 8.3 to 8.5 ms | 135 to 138 tps, 7.3 to 7.4 ms | 135 to 137 tps, 7.3 to 7.4 ms |
+| 4 | 509 to 515 tps, 7.8 to 7.9 ms | 564 tps, 7.1 ms | 556 to 569 tps, 7.0 to 7.2 ms |
+| 16 | 618 to 650 tps, 24.6 to 25.9 ms | 744 to 767 tps, 20.9 to 21.5 ms | 826 to 870 tps, 18.4 to 19.4 ms |
+| 64 | 597 to 621 tps, 103 to 107 ms | 728 to 742 tps, 86 to 88 ms | 833 to 862 tps, 74 to 77 ms |
+
+No transaction failed. The proxy also used less CPU for more transactions: with
+64 clients, 68% to 72% of a core against 81% to 86%. The middle column shows
+what the fewer round trips gave alone; the larger pool adds the rest from 16
+clients on.
+
+With 0.29.1 and the larger store pool the machine itself was the limit: its four
+cores were about 94% busy, shared by blue, the store server, the proxy and the
+load. Through the proxy, each transaction costs much more database work than
+direct, since blue runs the guard's statements and the store commits twice. Test
+on the machines you will use.
 
 ### Failover under load
 Measured on 0.28.3. The PostgreSQL store had a synchronous standby, and the
