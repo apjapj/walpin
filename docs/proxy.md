@@ -379,7 +379,19 @@ load, two rounds of 15 runs, alternating. Medians through the proxy, one tenant:
 | 2 | 14.0 ms | 17.2 ms |
 
 A synchronous standby across the network added about 2 to 3 ms per transaction.
-Throughput at full load was not measured this way.
+
+At full load, with no rate limit and the clients spread over four tenants
+(8-second runs, two rounds that agreed; a third was slower for every setup and
+is left out):
+
+| Clients | Standby synchronous | Standby asynchronous | SQLite store |
+|---|---|---|---|
+| 1 | 95 to 97 tps | 121 to 123 tps | 101 to 106 tps |
+| 4 | 341 to 376 tps | 396 to 409 tps | 299 to 309 tps |
+| 16 | 518 to 540 tps | 543 to 544 tps | 455 to 574 tps |
+
+The synchronous standby cost about 20% with 1 client, about 10% with 4, and
+almost nothing with 16, where blue's single CPU was the limit.
 
 **Failover of that store.** The store DSN listed both hosts with
 `target_session_attrs=read-write`. Sixteen clients over four tenants ran the
@@ -392,6 +404,18 @@ seconds later.
   a restart.
 - The clients counted 12,232 committed transactions, and blue held exactly
   12,232 rows: none lost, none added.
+
+**A slow promotion.** Three more failovers, each with a fresh store, promoted
+the standby after a random delay: 72, 8 and 110 seconds.
+
+- Nothing committed while the store was down. Clients were refused quickly
+  rather than left waiting: each 1-second client run ended in about 0.17
+  seconds.
+- Twice the outage outlasted the proxy's 60-second lease. Its heartbeat failed
+  every 20 seconds, and after the promotion it carried on without a restart.
+- Commits resumed within a second of each promotion (0.8, 1.0 and 0.8 s).
+  Committed transactions matched blue's rows exactly every time (10,079, 10,882
+  and 9,278).
 
 Figures published here before 0.28.2 are withdrawn. The benchmark's table grew
 from run to run, and its query scanned all of it, which distorted the results.

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.30.3 - 2026-12-11
+### Documentation
+- `docs/proxy.md`, across two machines: full-load throughput with a store
+  standby on another machine (a synchronous one costs about 20% with 1 client,
+  almost nothing with 16), and store failovers whose promotion waited 8 to 110
+  seconds: commits resumed within a second, none lost.
+
 ## 0.30.2 - 2026-12-11
 ### Changed
 - Tests: in `TestChaosBusyTenantsMove`, the control without draining is skipped,
