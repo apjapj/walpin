@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.30.2 - 2026-12-11
+### Changed
+- Tests: in `TestChaosBusyTenantsMove`, the control without draining is skipped,
+  not failed, when every busy tenant moved anyway. It shows the workload was too
+  light on that machine to tell the two apart; the writes are still checked.
+
 ## 0.30.1 - 2026-12-11
 ### Documentation
 - `docs/proxy.md`, cost across two machines: new measurements on 0.30.0 (3.8 ms
