@@ -47,10 +47,12 @@ a `.pgpass` file. Give exactly one of a file and a connection string.
 - `Open` never creates the schema, for the same reason as with a file. The rules
   for `Init`, restores and schema versions are those of SQLite.
 - It refuses to start if `synchronous_commit` or `fsync` is off.
-- The pool of store connections has at least 8, or pgx's default (the number of
+- The pool of store connections has at least 32, or pgx's default (the number of
   CPUs) if that is larger. `pool_max_conns` in the connection string sets it
-  exactly. Each proxy transaction makes two store writes, each a single
-  statement; see [cost](proxy.md#cost).
+  exactly. Each proxy holds up to that many connections to the store server, so
+  check its `max_connections` if you run several proxies. Each proxy
+  transaction makes two store writes, each a single statement; see
+  [cost](proxy.md#cost) for what the pool size changes.
 - Connect to the server directly or through a pooler, to a primary.
 - Times come from the proxies and the runner, so their clocks must be
   synchronised (NTP). Skew changes how long holds, drains and leases last.

@@ -4,7 +4,9 @@
 
 LSN-released database pins for gradual PostgreSQL migrations and blue/green splits.
 
-**Version 0.30.4. Working proxy with the dead-proxy guard, SCRAM login and TLS. Early: not for production.**
+<img src="docs/animation/walpin.gif" alt="An animation: walpin sits between an app and two databases, moves tenants from blue to green a few at a time, pins a tenant to blue after a write, and lifts the pin once green has caught up" width="720">
+
+**Version 0.31.0. Working proxy with the dead-proxy guard, SCRAM login and TLS. Early: not for production.**
 
 ## The problem
 With two writable clusters replicating to each other, moving a tenant before its

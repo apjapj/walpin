@@ -36,8 +36,11 @@ const (
 	drainPoll     = 10 * time.Millisecond
 	maxAttempts   = 5
 	// defaultPoolSize is the least number of store connections, unless the
-	// connection string sets pool_max_conns.
-	defaultPoolSize = 8
+	// connection string sets pool_max_conns. A proxy transaction holds one for
+	// two commits, so with a store that waits for a synchronous standby the
+	// pool bounds the throughput of many tenants: 8 gave 989 tps, 32 gave 2,709
+	// (16 tenants, 64 clients, docs/proxy.md). More than about 32 did not help.
+	defaultPoolSize = 32
 )
 
 // DefaultTimeout bounds each call to the store unless WithTimeout says

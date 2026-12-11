@@ -297,9 +297,12 @@ proxy used about 90% of one CPU core.
 
 The limit is not the number of connections to each cluster. With `-max-conns`
 at 20, 50, 100 and 200, throughput stayed the same within a few percent at 16,
-64 and 200 clients, for both stores. Nor is it the number of tenants: 64 clients
-over 1, 4, 16 or 64 tenants gave 496 to 662 tps with the PostgreSQL store and
-1545 to 1583 tps with the store in memory.
+64 and 200 clients, for both stores. Nor, on that machine, was it the number of
+tenants: 64 clients over 1, 4, 16 or 64 tenants gave 496 to 662 tps with the
+PostgreSQL store and 1545 to 1583 tps with the store in memory. That machine's
+CPUs were the limit; on separate machines, with the store pool raised, the
+number of tenants matters a lot (see [What limits the PostgreSQL
+store](#what-limits-the-postgresql-store)).
 
 Profiling 0.29.1 showed two things:
 
@@ -310,7 +313,7 @@ Profiling 0.29.1 showed two things:
 - About half the proxy's CPU time went to system calls, mostly network writes:
   each client transaction made two store transactions of 10 round trips in all.
 
-0.30.0 changes both. The store pool has at least 8 connections, unless
+0.30.0 changes both. The store pool has at least 8 connections (32 since 0.31.0), unless
 `pool_max_conns` in the store's connection string says otherwise, and each store
 write is one statement, so a client transaction makes 2 round trips to the store
 instead of 10. Same machine, PostgreSQL store, three rounds each in alternating
@@ -384,7 +387,7 @@ the store in memory on the same machine the median was 17.5 ms. This explains a
 few hundred milliseconds at most, for direct and the proxy alike.
 
 **Full load.** No rate limit, 8-second runs, the clients spread over four
-tenants, blue limited to 6 CPUs, four rounds (two with NCQ off and two on, which
+tenants, the store pool at 0.30's default of 8, blue limited to 6 CPUs, four rounds (two with NCQ off and two on, which
 made no difference):
 
 | Clients | PostgreSQL, standby synchronous | PostgreSQL, standby asynchronous | SQLite store |
@@ -395,8 +398,9 @@ made no difference):
 | 64 | 787 to 832 tps | 1,281 to 1,347 tps | 2,271 to 2,495 tps |
 
 - With a PostgreSQL store, throughput levels off at about 830 tps (synchronous
-  standby) and 1,300 tps (asynchronous) whatever blue's CPUs: the store is the
-  limit. With the SQLite store, 64 clients were limited by blue: 1,590 tps with
+  standby) and 1,300 tps (asynchronous) whatever blue's CPUs. This was the
+  store pool of 8 connections, not the store's disk (next section). With the
+  SQLite store, 64 clients were limited by blue: 1,590 tps with
   4 CPUs, 2,460 with 6.
 - A synchronous standby on another machine cost 18% to 24% of the throughput
   with 1 and 4 clients, and 34% to 39% with 16 and 64.
@@ -441,6 +445,54 @@ The proxy's log showed the connection refused by the dead primary, then the
 standby refusing TLS and, once reachable, still read-only. After the promotion
 transactions resumed; the clients counted 10,711 commits and blue held 10,711
 rows.
+
+### What limits the PostgreSQL store
+Measured on 0.30.0 with the store primary, blue, green and the proxy and load on
+one machine (store 6 CPUs, blue and green 4, proxy and load 4; 16 threads) and
+the store's standby on another, 0.3 ms away. 8-second runs, no failed
+transaction. The first measurement above blamed the store's disk; these show it
+was not.
+
+**The store alone,** with `pgbench` straight at its primary and each iteration
+two single-statement commits (the pattern of a proxy transaction's two store
+writes). Commits per second at 64 clients: **16,400 to 16,650** with a
+synchronous standby and **42,500** with an asynchronous one. That is ten times
+what walpin used at its earlier ceilings (830 tps is 1,660 commits a second).
+
+**The store pool.** A proxy transaction holds a store connection for two
+commits, so the pool bounds how many are in flight. 4 tenants, 64 clients:
+
+| Store pool | Standby synchronous | Standby asynchronous |
+|---|---|---|
+| 8 | 809 to 823 tps | 1,150 to 1,241 tps |
+| 32 | 1,020 to 1,159 tps | 1,642 to 1,793 tps |
+| 64 | 923 tps | 1,190 tps |
+
+Giving the proxy and load 8 CPUs instead of 4 changed nothing.
+
+**Tenants.** Each transaction holds its tenant's pin row through its two
+commits, so one tenant's transactions queue behind each other. Pool 32, 64
+clients:
+
+| Tenants | Standby synchronous | Standby asynchronous |
+|---|---|---|
+| 1 | 294 tps (362 at 16 clients) | 461 tps (607 at 16 clients) |
+| 4 | 864 tps | 1,556 tps |
+| 16 | 2,709 tps | 2,728 tps |
+| 64 | 2,478 tps | 2,739 tps |
+
+A single tenant reaches about 360 tps with a synchronous standby (about 610
+with an asynchronous one) at best, and falls when more clients pile on. Spread
+over 16 or more tenants, the throughput is the same with either standby, about
+2,700 tps: the synchronous standby's cost vanishes into the other tenants'
+waiting.
+
+**The default pool.** With 16 tenants and 64 clients, a pool of 8 gave 989 tps
+(synchronous standby) and 1,609 (asynchronous); a pool of 32 gave 2,709 and
+2,728. Sweeping the pool with 64 tenants (64 clients, synchronous): 16 gave
+2,155, 32 gave 2,478, 64 gave 2,734 and 128 gave 2,738 to 2,505, so about 32 is
+where the plateau begins. With 4 tenants a pool of 64 was worse than 32. 0.31.0
+therefore makes 32 the default.
 
 Figures published here before 0.28.2 are withdrawn. The benchmark's table grew
 from run to run, and its query scanned all of it, which distorted the results.

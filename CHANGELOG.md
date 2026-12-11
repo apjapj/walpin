@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.31.0 - 2026-12-11
+### Changed
+- **The PostgreSQL pin store's pool has at least 32 connections, not 8**
+  (`pool_max_conns` in the store's connection string still sets it exactly).
+  With a synchronous standby on another machine, 16 tenants and 64 clients, 8
+  gave 989 tps and 32 gave 2,709; with 4 tenants, 32 gave 35% to 40% more than 8.
+  A proxy now holds up to 32 connections to the store server: check its
+  `max_connections` if you run several proxies.
+### Documentation
+- `docs/proxy.md`: a new section, "What limits the PostgreSQL store". The store
+  alone commits about 16,500 times a second with a synchronous standby, ten
+  times what walpin used, so the earlier statement that the store's disk was the
+  limit is withdrawn. The limits were the store pool and, for a few busy
+  tenants, each tenant's pin row (about 360 tps per tenant with a synchronous
+  standby, 610 with an asynchronous one). With 16 or more tenants a synchronous
+  standby costs nothing visible.
+- README: an animation explaining what walpin does (`docs/animation/`, with the
+  script that draws it).
+
 ## 0.30.4 - 2026-12-11
 ### Documentation
 - `docs/proxy.md`, across two machines: figures measured again on sound
