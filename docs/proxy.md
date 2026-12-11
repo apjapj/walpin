@@ -349,16 +349,30 @@ pgbench runs. The primary was killed and the standby promoted 1.2 seconds later.
   promoted server had no synchronous standby of its own.
 
 ### Across two machines
-Measured on 0.30.0. blue and green, each limited to one CPU, ran on one machine
-and the proxy and the load on another (0.2 to 0.3 ms ping). The insert
-transaction was sent straight to blue and through the proxy for one tenant at
-50 tps each, while another 48 tps went through the proxy, spread over four
-tenants, and blue took 200 tps of background load. blue's table was emptied
-before every 6-second run.
+Measured on 0.30.0. blue and green, each limited to one CPU unless said
+otherwise, ran on one machine and the proxy, its store and the load on another
+(0.3 ms ping, both quiet). The insert transaction was sent straight to blue and
+through the proxy for one tenant at 50 tps each, while another 48 tps went
+through the proxy, spread over four tenants, and blue took 200 tps of background
+load. blue's table was emptied before every 6-second run.
 
-With the SQLite store on the proxy's quiet machine, medians over 40 runs:
-**3.8 ms direct, 15.9 ms through the proxy** (16.7 ms for four tenants). The
-slowest run averaged 34 ms; none failed.
+An earlier version of this section was measured while the proxy's machine ran a
+Linux kernel with a SATA write fault (about 1,700 failed and retried disk
+writes per 4 GB) and, in part, while the clusters' machine was busy with other
+jobs. Its disk-bound figures were too low and are replaced by those below.
+
+**Latency at 50 tps,** medians through the proxy for one tenant:
+
+| Pin store | direct | through the proxy | four tenants |
+|---|---|---|---|
+| SQLite (40 runs) | 2.8 ms | 12.6 ms | 13.6 ms |
+| PostgreSQL, standby asynchronous (2 x 15 runs) | 2.9 ms | 10.7 ms | 11.4 ms |
+| PostgreSQL, standby synchronous (2 x 15 runs) | 2.9 ms | 13.9 ms | 15.0 ms |
+
+The PostgreSQL store's primary ran next to the proxy and its streaming standby
+on the clusters' machine. A synchronous standby across the network added about
+3.2 ms per transaction. The slowest of the 40 SQLite runs averaged 22 ms; none
+failed, and the rounds agreed within about 3%.
 
 **A busy store disk.** With the proxy on a machine whose disk was busy with other
 work, the median through the proxy rose to 159 ms and one run averaged 3.0
@@ -369,34 +383,31 @@ the store in memory on the same machine the median was 17.5 ms. This explains a
 3-second run seen on 0.28.1. Freezing blue for 1 second raised a run's mean by a
 few hundred milliseconds at most, for direct and the proxy alike.
 
-**A PostgreSQL store with a standby on another machine.** The store's primary
-ran next to the proxy and its streaming standby on the clusters' machine. Same
-load, two rounds of 15 runs, alternating. Medians through the proxy, one tenant:
+**Full load.** No rate limit, 8-second runs, the clients spread over four
+tenants, blue limited to 6 CPUs, four rounds (two with NCQ off and two on, which
+made no difference):
 
-| Round | Standby asynchronous | Standby synchronous |
-|---|---|---|
-| 1 | 13.7 ms | 15.7 ms |
-| 2 | 14.0 ms | 17.2 ms |
-
-A synchronous standby across the network added about 2 to 3 ms per transaction.
-
-At full load, with no rate limit and the clients spread over four tenants
-(8-second runs, two rounds that agreed; a third was slower for every setup and
-is left out):
-
-| Clients | Standby synchronous | Standby asynchronous | SQLite store |
+| Clients | PostgreSQL, standby synchronous | PostgreSQL, standby asynchronous | SQLite store |
 |---|---|---|---|
-| 1 | 95 to 97 tps | 121 to 123 tps | 101 to 106 tps |
-| 4 | 341 to 376 tps | 396 to 409 tps | 299 to 309 tps |
-| 16 | 518 to 540 tps | 543 to 544 tps | 455 to 574 tps |
+| 1 | 83 to 84 tps | 109 to 110 tps | 90 to 94 tps |
+| 4 | 340 to 342 tps | 416 to 418 tps | 306 to 309 tps |
+| 16 | 828 to 843 tps | 1,151 to 1,296 tps | 987 to 1,006 tps |
+| 64 | 787 to 832 tps | 1,281 to 1,347 tps | 2,271 to 2,495 tps |
 
-The synchronous standby cost about 20% with 1 client, about 10% with 4, and
-almost nothing with 16, where blue's single CPU was the limit.
+- With a PostgreSQL store, throughput levels off at about 830 tps (synchronous
+  standby) and 1,300 tps (asynchronous) whatever blue's CPUs: the store is the
+  limit. With the SQLite store, 64 clients were limited by blue: 1,590 tps with
+  4 CPUs, 2,460 with 6.
+- A synchronous standby on another machine cost 18% to 24% of the throughput
+  with 1 and 4 clients, and 34% to 39% with 16 and 64.
+- With blue limited to one CPU, every setup stopped at about 340 tps from 4
+  clients.
 
 **Failover of that store.** The store DSN listed both hosts with
 `target_session_attrs=read-write`. Sixteen clients over four tenants ran the
 insert transaction; the store primary was killed and the standby promoted 2.1
-seconds later.
+seconds later. (This and the next test ran on the faulty kernel above. Their
+results concern correctness, not speed, and a repeat on a sound kernel agreed.)
 
 - No transactions completed until the promotion; they resumed within the next
   second. The proxy logged "pin stays, retrying", then "end of transaction
@@ -416,6 +427,20 @@ the standby after a random delay: 72, 8 and 110 seconds.
 - Commits resumed within a second of each promotion (0.8, 1.0 and 0.8 s).
   Committed transactions matched blue's rows exactly every time (10,079, 10,882
   and 9,278).
+
+**What clients see while the store is down.** In a repeat with a 20-second wait
+before the promotion, each new connection was refused at once with this error,
+after which pgbench dropped the client:
+
+```
+FATAL:  closing pg-proxy session with err: error linking session to a postgres
+conn: tenant "t1": pin store: failed to connect to `user=postgres database=postgres`: ...
+```
+
+The proxy's log showed the connection refused by the dead primary, then the
+standby refusing TLS and, once reachable, still read-only. After the promotion
+transactions resumed; the clients counted 10,711 commits and blue held 10,711
+rows.
 
 Figures published here before 0.28.2 are withdrawn. The benchmark's table grew
 from run to run, and its query scanned all of it, which distorted the results.

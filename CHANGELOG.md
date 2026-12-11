@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.30.4 - 2026-12-11
+### Documentation
+- `docs/proxy.md`, across two machines: figures measured again on sound
+  hardware. The earlier ones came from a machine whose kernel had a SATA write
+  fault and, in part, from a busy clusters' machine, so its disk-bound figures
+  were too low. New: latency with the SQLite store and with an asynchronous or
+  synchronous standby (a synchronous one adds about 3.2 ms), full-load
+  throughput up to 64 clients with blue at 6 CPUs, and the error clients get
+  while the store is down.
+
 ## 0.30.3 - 2026-12-11
 ### Documentation
 - `docs/proxy.md`, across two machines: full-load throughput with a store
