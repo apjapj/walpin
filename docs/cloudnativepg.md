@@ -43,7 +43,31 @@ Every acknowledged write was on blue afterwards. "Kill to new primary" is when t
 cluster status named a new primary; the time until the address served it was not
 measured separately.
 
+## More cases
+Same load and checks, 0 stale reads and one proxy start in every run, every
+acknowledged write on blue afterwards:
+
+| Case | Runs | Kill to new primary | Failed writes | Failed reads |
+|---|---|---|---|---|
+| `dataDurability: required`, pod deleted | 2 | 3.5, 3.4 s | 4, 1 | 12, 15 |
+| The proxy and load in a pod, store `pins-rw`, pod deleted | 2 | 3.4, 3.4 s | 0, 1 | 15, 15 |
+| PostgreSQL 19.0, pod deleted (see below) | 2 | 3.4, 3.3 s | 3, 0 | 13, 16 |
+| **A node lost** (its container killed), `preferred` | 4 | **394**, 75, 68, 67 s | 80, 80, 72, 80 | 179, 160, 149, 144 |
+| A node lost, `required` | 1 | 64 s | 73 | 151 |
+
+A lost node is a different case: Kubernetes needs about a minute to see it, so writes
+stop for **65 to 75 s** and the proxy fails sessions that wait longer than
+`-begin-wait`. The first node loss on a new cluster took 394 s; three later ones did not,
+and no cause was found. Plan for minutes, not seconds, when a machine dies; a lower
+pod-eviction timeout helps and was not tried. The load in these runs ran only 15 s
+after the promotion, so they show the outage, not the recovery under load.
+
+CloudNativePG publishes no PostgreSQL 19 image. The PostgreSQL 19.0 run used the official
+`postgres:19` image with the postgres user changed to uid 26 and tag `19.0` (CloudNativePG
+rejects other tags). It worked in these runs; it is not a supported image.
+
 ## Not tested
-PostgreSQL 19; a node lost instead of a pod; planned switchover; strict
-(`required`) durability; a lagging replica; the proxy running as a pod; storage
-slower than local disk; CloudNativePG versions other than 1.31.0.
+A planned switchover; a lagging replica; storage slower than local disk; losing two
+instances; a `required` cluster whose synchronous standby is lost (writes should block);
+CloudNativePG versions other than 1.31.0. Rig, results and the failed first attempts
+are in loadlab, outside this repository.
