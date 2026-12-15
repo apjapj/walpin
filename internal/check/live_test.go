@@ -241,3 +241,20 @@ func TestOtherWriters(t *testing.T) {
 		t.Errorf("both allowed: worst = %s\n%s", w, dump(rs))
 	}
 }
+
+// A cluster with no standby has nothing to say about failover slots.
+func TestFailoverSlotNoStandby(t *testing.T) {
+	conn := testDB(t, "blue")
+	if rs := check.FailoverSlot(context.Background(), pin.Blue, conn, "from_blue"); len(rs) != 0 {
+		t.Fatalf("got %v, want no findings", rs)
+	}
+}
+
+// A standby connection that is really a primary is reported, not trusted.
+func TestStandbyReadyOnAPrimary(t *testing.T) {
+	conn := testDB(t, "blue")
+	rs := check.StandbyReady(context.Background(), pin.Blue, conn, "from_blue")
+	if !has(rs, check.Warn, "not a standby") {
+		t.Fatalf("got %v", rs)
+	}
+}

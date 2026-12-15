@@ -40,9 +40,42 @@ FAIL. It checks:
   role that can see them (superuser or `pg_read_all_stats`), and warns if not.
   A moment-in-time view: a job that is not connected during the check is not
   seen.
+- **Failover slots**, when a cluster has a physical standby. A promoted standby
+  has the slot the other cluster subscribes through only if it is a PostgreSQL 17
+  *failover slot*; otherwise the subscription is lost with the old primary and
+  pins on the promoted cluster cannot be released until it is rebuilt.
+  WARN if the cluster is older than 17, if the slot is not a failover slot, or if
+  `synchronized_standby_slots` is empty (the subscriber could then be ahead of
+  the standby's copy). Give `-blue-standby DSN` and `-green-standby DSN` (or
+  `WALPIN_BLUE_STANDBY`, `WALPIN_GREEN_STANDBY`) and check also asks the standby:
+  `sync_replication_slots`, `hot_standby_feedback`, `wal_level = logical`, a
+  `primary_slot_name`, a `dbname` in `primary_conninfo`, and that the slot has
+  been copied and is synchronised. A cluster with no standby says nothing. See
+  [failover slots](https://www.postgresql.org/docs/17/logical-replication-failover.html).
 
 It never changes anything. The connection error is not printed, since it can
 echo parts of a connection string.
+
+## What will move, and when? `walpin plan`
+```bash
+walpin plan -tenants-file tenants.txt -migration-id spring -steps 1,5,25,50,100
+walpin plan -tenants-file tenants.txt -steps 1,5,25,100 -ramp-file ramp \
+  -blue 'host=blue user=postgres' -green 'host=green user=postgres'
+```
+Before a migration starts: which tenants each ramp step sends to green, how many
+that is, and how many are on green after it. It asks the same function the proxy
+asks, so with the same tenant list, `-migration-id` and ramp file the answer is
+what the proxies will do. `-ramp-file` contributes only its `tenant = blue|green`
+lines: tenants fixed to green are there before step 1, tenants fixed to blue
+never move. `-list N` names N tenants per step (`-1` all, `0` none); `-json`
+names every one. Notes flag a first step above 25%, a last step below 100%, ramp
+file names that are not tenants, and lists too short for the percentages to be
+even.
+
+With `-blue` and `-green` it then runs every check of `walpin check` (same
+flags) and exits 1 on a FAIL, so one command is the go/no-go before the first
+step. It reads only; it does not touch the pin store, so tenants that are already
+pinned are not shown (use [`walpin status`](#what-is-pinned-walpin-status)).
 
 ## Same schema on both? `walpin drift`
 ```bash

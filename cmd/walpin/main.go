@@ -21,6 +21,8 @@ func main() {
 			os.Exit(proxyCmd(os.Args[2:]))
 		case "check":
 			os.Exit(checkCmd(os.Args[2:]))
+		case "plan":
+			os.Exit(planCmd(os.Args[2:]))
 		case "drift":
 			os.Exit(driftCmd(os.Args[2:]))
 		case "status":
@@ -35,6 +37,6 @@ func main() {
 		fmt.Println("walpin", walpin.Version)
 		return
 	}
-	fmt.Fprintln(os.Stderr, "usage: walpin init (-store PATH | -store-dsn DSN) | walpin run [flags] | walpin proxy [flags] | walpin status [flags] | walpin check -blue DSN -green DSN | walpin drift -blue DSN -green DSN | walpin -version")
+	fmt.Fprintln(os.Stderr, "usage: walpin init (-store PATH | -store-dsn DSN) | walpin run [flags] | walpin proxy [flags] | walpin status [flags] | walpin check -blue DSN -green DSN | walpin plan [flags] | walpin drift -blue DSN -green DSN | walpin -version")
 	os.Exit(1)
 }

@@ -27,6 +27,8 @@ func checkCmd(args []string) int {
 	allowRole := fs.String("allow-role", "", "comma-separated roles also allowed to connect (read-only jobs, monitoring)")
 	walWarn := fs.String("wal-warn", "1GiB", "warn when a replication slot retains more WAL than this (0 turns it off)")
 	walFail := fs.String("wal-fail", "0", "fail when a replication slot retains more WAL than this (0 turns it off)")
+	blueStandby := fs.String("blue-standby", "", "connection string for a standby of blue; checks it would take over blue's slot (env WALPIN_BLUE_STANDBY)")
+	greenStandby := fs.String("green-standby", "", "connection string for a standby of green (env WALPIN_GREEN_STANDBY)")
 	fs.Parse(args)
 	if *blue == "" {
 		*blue = os.Getenv("WALPIN_BLUE")
@@ -34,8 +36,14 @@ func checkCmd(args []string) int {
 	if *green == "" {
 		*green = os.Getenv("WALPIN_GREEN")
 	}
+	if *blueStandby == "" {
+		*blueStandby = os.Getenv("WALPIN_BLUE_STANDBY")
+	}
+	if *greenStandby == "" {
+		*greenStandby = os.Getenv("WALPIN_GREEN_STANDBY")
+	}
 	if *blue == "" || *green == "" {
-		fmt.Fprintln(os.Stderr, "usage: walpin check -blue DSN -green DSN [-blue-slot NAME] [-green-slot NAME] [-proxy-role NAME] [-runner-role NAME] [-allow-role A,B] [-wal-warn SIZE] [-wal-fail SIZE]")
+		fmt.Fprintln(os.Stderr, "usage: walpin check -blue DSN -green DSN [-blue-slot NAME] [-green-slot NAME] [-proxy-role NAME] [-runner-role NAME] [-allow-role A,B] [-wal-warn SIZE] [-wal-fail SIZE] [-blue-standby DSN] [-green-standby DSN]")
 		return 2
 	}
 	warnBytes, err := parseBytes(*walWarn)
@@ -56,6 +64,40 @@ func checkCmd(args []string) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	worst := runChecks(ctx, checkParams{
+		blue: *blue, green: *green, blueSlot: *blueSlot, greenSlot: *greenSlot,
+		proxyRole: *proxyRole, allowed: allowed, warnBytes: warnBytes, failBytes: failBytes,
+		blueStandby: *blueStandby, greenStandby: *greenStandby,
+	})
+	return printVerdict(worst)
+}
+
+// checkParams is what runChecks needs, shared by "walpin check" and "walpin plan".
+type checkParams struct {
+	blue, green, blueSlot, greenSlot string
+	proxyRole                        string
+	allowed                          []string
+	warnBytes, failBytes             int64
+	blueStandby, greenStandby        string
+}
+
+// printVerdict prints the closing line and returns the exit code.
+func printVerdict(worst check.Level) int {
+	switch worst {
+	case check.Fail:
+		fmt.Println("\nnot ready: fix the FAIL lines")
+		return 1
+	case check.Warn:
+		fmt.Println("\nready, with warnings")
+	default:
+		fmt.Println("\nready")
+	}
+	return 0
+}
+
+// runChecks connects to both clusters (and any standby), prints every finding
+// and returns the worst level.
+func runChecks(ctx context.Context, p checkParams) check.Level {
 	worst := check.OK
 	show := func(rs []check.Result) {
 		for _, r := range rs {
@@ -69,7 +111,7 @@ func checkCmd(args []string) int {
 	for _, c := range []struct {
 		cl  pin.Cluster
 		dsn string
-	}{{pin.Blue, *blue}, {pin.Green, *green}} {
+	}{{pin.Blue, p.blue}, {pin.Green, p.green}} {
 		conn, err := pgx.Connect(ctx, c.dsn)
 		if err != nil {
 			// The message may echo the connection string's parts; say only that it failed.
@@ -79,37 +121,39 @@ func checkCmd(args []string) int {
 		defer conn.Close(ctx)
 		conns[c.cl] = conn
 	}
-	slots := map[pin.Cluster]string{pin.Blue: *blueSlot, pin.Green: *greenSlot}
+	slots := map[pin.Cluster]string{pin.Blue: p.blueSlot, pin.Green: p.greenSlot}
+	standbys := map[pin.Cluster]string{pin.Blue: p.blueStandby, pin.Green: p.greenStandby}
 	for _, cl := range []pin.Cluster{pin.Blue, pin.Green} {
 		conn := conns[cl]
 		if conn == nil {
 			continue
 		}
 		rs := check.Cluster(ctx, cl, conn, slots[cl])
-		if *proxyRole == "" {
+		if p.proxyRole == "" {
 			rs = append(rs, check.Result{Cluster: cl, Level: check.Warn, Message: "proxy role not checked (give -proxy-role)"})
 		} else {
-			rs = append(rs, check.ProxyRole(ctx, cl, conn, *proxyRole)...)
+			rs = append(rs, check.ProxyRole(ctx, cl, conn, p.proxyRole)...)
 		}
 		rs = append(rs, check.Tables(ctx, cl, conn)...)
 		rs = append(rs, check.LargeObjects(ctx, cl, conn)...)
-		rs = append(rs, check.SlotWAL(ctx, cl, conn, warnBytes, failBytes)...)
-		rs = append(rs, check.OtherWriters(ctx, cl, conn, allowed)...)
+		rs = append(rs, check.SlotWAL(ctx, cl, conn, p.warnBytes, p.failBytes)...)
+		rs = append(rs, check.OtherWriters(ctx, cl, conn, p.allowed)...)
+		rs = append(rs, check.FailoverSlot(ctx, cl, conn, slots[cl])...)
+		if dsn := standbys[cl]; dsn != "" {
+			sb, err := pgx.Connect(ctx, dsn)
+			if err != nil {
+				rs = append(rs, check.Result{Cluster: cl, Level: check.Warn, Message: "cannot connect to its standby (check host, port, user and password)"})
+			} else {
+				rs = append(rs, check.StandbyReady(ctx, cl, sb, slots[cl])...)
+				sb.Close(ctx)
+			}
+		}
 		show(rs)
 	}
 	if conns[pin.Blue] != nil && conns[pin.Green] != nil {
 		show(check.Sequences(ctx, conns[pin.Blue], conns[pin.Green]))
 	}
-	switch worst {
-	case check.Fail:
-		fmt.Println("\nnot ready: fix the FAIL lines")
-		return 1
-	case check.Warn:
-		fmt.Println("\nready, with warnings")
-	default:
-		fmt.Println("\nready")
-	}
-	return 0
+	return worst
 }
 
 // parseBytes reads a size such as 0, 500000, 512MiB or 1GiB.

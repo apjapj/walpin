@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.39.0 - 2026-12-15
+### Added
+- **`walpin plan`**: before a migration starts, which tenants each ramp step
+  moves and how many are on green after it, from the same function the proxy
+  uses; `-ramp-file` overrides, `-list`, `-json`. With `-blue` and `-green` it
+  runs the checks of `walpin check` too, and exits 1 on a FAIL.
+- **`walpin check`: failover slots.** For a cluster with a physical standby it
+  warns when the slot the other cluster subscribes through would not survive a
+  promotion: PostgreSQL older than 17, a slot that is not a failover slot, or
+  `synchronized_standby_slots` empty. `-blue-standby` and `-green-standby` (or
+  `WALPIN_BLUE_STANDBY`, `WALPIN_GREEN_STANDBY`) also check the standby:
+  `sync_replication_slots`, `hot_standby_feedback`, `wal_level`,
+  `primary_slot_name`, `dbname` in `primary_conninfo`, and that the slot has been
+  copied. Tried against a real primary and standby on PostgreSQL 16, 17, 18 and
+  19, set up right and set up wrong.
+- Tests: `TestJudgeFailover`, `TestJudgeStandby`, `TestPlanMatchesRouter`,
+  `TestPlanOverrides`, `TestPlanCmdExitCodes`.
+
 ## 0.38.0 - 2026-12-15
 ### Fixed
 - PostgreSQL pin store: the heartbeat has its own connection. It shared the

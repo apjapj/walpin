@@ -16,7 +16,7 @@ func TestHelpDoesNotPrintConnectionStrings(t *testing.T) {
 		return
 	}
 	const marker = "marker-from-the-environment"
-	for _, cmd := range []string{"init", "proxy", "run", "status", "check", "drift"} {
+	for _, cmd := range []string{"init", "proxy", "run", "status", "check", "drift", "plan"} {
 		for _, arg := range []string{"-h", "-no-such-flag"} {
 			c := exec.Command(os.Args[0], "-test.run=^TestHelpDoesNotPrintConnectionStrings$")
 			c.Env = append(os.Environ(), "WALPIN_HELP_ARGS="+cmd+" "+arg,
