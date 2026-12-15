@@ -4,7 +4,8 @@
 ### Added
 - `docs/cloudnativepg.md`: the pin store under CloudNativePG, three primary-pod
   deletions under load (new primary in 3.4 to 4.3 s, 0 stale reads, no proxy restart); also `required`
-  durability, the proxy in a pod, PostgreSQL 19.0, and a lost node (65 to 75 s, once 394 s).
+  durability, the proxy in a pod, PostgreSQL 19.0, and a lost node (65 to 75 s, once 394 s); `docs/repmgr.md` (8 s) and
+  `docs/pg-auto-failover.md` (21 s to promotion, 51 s to writes).
 
 ## 0.40.0 - 2026-12-15
 ### Added
@@ -22,7 +23,7 @@
   asynchronous one and none, and with the address of the standby.
 - `deploy/grafana/walpin-dashboard.json` and `deploy/prometheus/walpin-alerts.yml`.
 - `docs/patroni.md`: the pin store under Patroni, with three failovers under load
-  (29 to 30 s, 0 stale reads, no proxy restart).
+  (29 to 30 s, 0 stale reads, no proxy restart; PostgreSQL 18 and 19).
 - Tests: `TestPlanBack`, `TestPlanFromPins`, `TestPlanReadsTheStore`,
   `TestJudgeStore`.
 

@@ -60,6 +60,9 @@ read checked for staleness, 90 s per run, the leader killed 15 s in with
 | 2 | 29.6 s | 12,062 | 26 | 54 | 0 | 1 | 12,062 |
 | 3 | 29.6 s | 11,953 | 27 | 53 | 0 | 1 | 11,953 |
 
+PostgreSQL 19.0 gave the same result: 29.2, 29.9 and 29.6 s to the new leader, 11,609 to 11,984
+writes committed, 24 to 29 failed, 0 stale reads, one proxy start each.
+
 The failed operations were the sessions that waited longer than `-begin-wait`
 while no node was leader. Everything the clients saw acknowledged was on blue
 afterwards, none twice, and the proxy was not restarted.

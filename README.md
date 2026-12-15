@@ -194,6 +194,8 @@ behind `walpin proxy`. See [PgBouncer](docs/pgbouncer.md).
 - [Proxy](docs/proxy.md)
 - [The pin store under Patroni](docs/patroni.md)
 - [The pin store under CloudNativePG](docs/cloudnativepg.md)
+- [The pin store under repmgr](docs/repmgr.md)
+- [The pin store under pg_auto_failover](docs/pg-auto-failover.md)
 - [Failover runbook](docs/runbook-failover.md): choosing and rehearsing `-begin-wait`
 - [Operating: check, status, metrics](docs/operating.md)
 - [Development](docs/development.md)
