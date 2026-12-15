@@ -66,8 +66,25 @@ CloudNativePG publishes no PostgreSQL 19 image. The PostgreSQL 19.0 run used the
 `postgres:19` image with the postgres user changed to uid 26 and tag `19.0` (CloudNativePG
 rejects other tags). It worked in these runs; it is not a supported image.
 
+## Switchover, lag, slow storage, losing instances
+Same load and checks; again 0 stale reads, one proxy start, every acknowledged write on blue.
+"Writes back" is when the clients had more than 100 acknowledged writes a second again.
+
+| Case | Runs | New primary named | Writes back |
+|---|---|---|---|
+| Planned switchover (what `kubectl cnpg promote` does) | 2 | 5.3, 4.4 s | 10, 10 s |
+| The primary and one replica deleted together | 2 | 3.5, 3.5 s | 7, 7 s |
+| Replay paused on both replicas for 7 s before the primary is deleted | 2 | 4.4, 5.1 s | 16, 17 s |
+| Slow storage on the primary's node (1 MB/s, 100 write IOPS), then the pod deleted | 2 | 21.4, 20.9 s | 27, 27 s |
+| `required` and both standbys deleted | 1 | no failover | commits waited about 4 s, then went on |
+
+Two things to take from it. First, the clients' writes come back some seconds after the cluster status
+names the new primary, so measure with a client, not the status. Second, a slow disk on the old primary's
+node cost both throughput (about 200 to 54 writes a second) and failover time (21 s instead of
+3.5 s); with synchronous commits the proxy's pins are as slow as the disk. The `required` case was tested
+only for a short window: it shows commits wait for a standby, not what happens if none returns.
+
 ## Not tested
-A planned switchover; a lagging replica; storage slower than local disk; losing two
-instances; a `required` cluster whose synchronous standby is lost (writes should block);
-CloudNativePG versions other than 1.31.0. Rig, results and the failed first attempts
-are in loadlab, outside this repository.
+Losing all instances; a node with a failing disk (rather than a slow one); a lagging replica
+without paused replay; CloudNativePG versions other than 1.31.0. Rig, results and the failed first
+attempts are in loadlab, outside this repository.
