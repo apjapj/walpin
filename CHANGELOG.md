@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.40.1 - 2026-12-15
+### Added
+- `docs/cloudnativepg.md`: the pin store under CloudNativePG, three primary-pod
+  deletions under load (new primary in 3.4 to 4.3 s, 0 stale reads, no proxy restart).
+
 ## 0.40.0 - 2026-12-15
 ### Added
 - **`walpin plan` reads the pin store** (`-store` or `-store-dsn`): tenants already

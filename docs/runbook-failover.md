@@ -16,7 +16,7 @@ first.
 | Check | How | Why |
 |---|---|---|
 | The proxy exposes metrics | start it with `-metrics-listen 127.0.0.1:9100` | the steps read counters from `/metrics` |
-| You know the store's failover tool | Patroni (see [Patroni](patroni.md)), repmgr, a managed service's "failover" button, or `pg_ctl promote` | step 3 triggers it |
+| You know the store's failover tool | Patroni (see [Patroni](patroni.md)), CloudNativePG (see [CloudNativePG](cloudnativepg.md)), repmgr, a managed service's "failover" button, or `pg_ctl promote` | step 3 triggers it |
 | A load generator exists | `pgbench`, see step 2 | clients must be running when it fails |
 | Nobody else is using the staging proxy | ask | their sessions will be cut if you get it wrong |
 | You can restart the proxy | you have the command | if it is fenced, only a restart helps |
