@@ -258,8 +258,10 @@ hold(s_result, 2800)
 def s_end(d, im):
     d.text((W // 2, 150), "walpin", font=font(64, True), fill=INK, anchor="mm")
     d.text((W // 2, 235), "LSN-released pins for PostgreSQL migrations.", font=font(28), fill=MUTED, anchor="mm")
-    d.text((W // 2, 330), "github.com/apjapj/walpin", font=font(34, True), fill=BLUE, anchor="mm")
-    d.text((W // 2, 420), "Early software. Not for production.", font=font(24), fill=MUTED, anchor="mm")
+    d.text((W // 2, 285), "Tested on PostgreSQL 16, 17, 18 and 19.", font=font(26, True), fill=INK, anchor="mm")
+    d.text((W // 2, 345), "github.com/apjapj/walpin", font=font(34, True), fill=BLUE, anchor="mm")
+    d.text((W // 2, 425), "Early software. Not yet for production use.", font=font(24), fill=MUTED, anchor="mm")
+    d.text((W // 2, 463), "Read the limits before you rely on it.", font=font(24), fill=MUTED, anchor="mm")
 
 
 hold(s_end, 3200)

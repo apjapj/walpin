@@ -67,7 +67,8 @@ a `.pgpass` file. Give exactly one of a file and a connection string.
 - It refuses to start if `synchronous_commit` or `fsync` is off.
 - The pool of store connections has at least 32, or pgx's default (the number of
   CPUs) if that is larger. `pool_max_conns` in the connection string sets it
-  exactly. Each proxy holds up to that many connections to the store server, so
+  exactly. A proxy also keeps one connection for its heartbeat, so that traffic
+  cannot delay it. Each proxy holds up to that many connections plus one, so
   check its `max_connections` if you run several proxies. Each proxy
   transaction makes two store writes, each a single statement; see
   [cost](proxy.md#cost) for what the pool size changes.
@@ -108,11 +109,16 @@ host=pins-a,pins-b port=5432,5432 user=walpin dbname=walpin target_session_attrs
 Keep `connect_timeout` well below `-store-timeout`, so that a dead first server
 leaves time to try the second.
 
-**Tested so far:** one scripted failover with synchronous replication, with the
-servers on separate hosts and proxies on two hosts. The primary was killed while
-tenants were pinned and the standby promoted about 7 seconds later. Some
-transactions were refused during the switch, no read was stale, and no proxy
-restarted. That was a clean kill.
+**Tested so far:** a failover under load with synchronous replication, three
+runs on 0.37.1 with the proxy and the store's primary on one host and the
+databases and the standby on another. Sixteen clients wrote and read for 45
+seconds. The primary was killed and the standby promoted 7 seconds later. No
+commit completed for about 8 seconds, then work resumed within a second and the
+proxy followed the store to the new primary. In each run 1 to 4 writes and 12 to
+15 reads failed, all about 5 seconds after the kill, when the proxy stopped
+retrying (it retries for up to 5 seconds, then closes the session). No read was
+stale, no proxy restarted, and the primary's rows matched the clients'
+acknowledged writes exactly. That was a clean kill.
 
 **A store that stops answering.** Frozen, or with its packets dropped, for 25s:
 a few transactions were refused after the store timeout, no read was stale, no

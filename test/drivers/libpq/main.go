@@ -258,7 +258,63 @@ func eightConnections() error {
 	return <-errs
 }
 
+// appliedSettings: settings sent at login, and changed later, are in force
+// inside every transaction.
+func appliedSettings() error {
+	show := func(q interface {
+		QueryRow(string, ...any) *sql.Row
+	}, name string) (v string, err error) {
+		err = q.QueryRow("SHOW " + name).Scan(&v)
+		return
+	}
+	db, err := sql.Open("postgres", dsn+" search_path=pg_catalog statement_timeout=1234 default_transaction_isolation=serializable")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for i := 0; i < 3; i++ {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		for name, want := range map[string]string{"transaction_isolation": "serializable", "search_path": "pg_catalog", "statement_timeout": "1234ms"} {
+			got, err := show(tx, name)
+			if err == nil {
+				err = expect(got, want)
+			}
+			if err != nil {
+				tx.Rollback()
+				return fmt.Errorf("%s: %w", name, err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	db2, err := open()
+	if err != nil {
+		return err
+	}
+	defer db2.Close()
+	db2.SetMaxOpenConns(1)
+	if _, err := db2.Exec("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE"); err != nil {
+		return err
+	}
+	tx, err := db2.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	got, err := show(tx, "transaction_isolation")
+	if err != nil {
+		return err
+	}
+	return expect(got, "serializable")
+}
+
 func main() {
+	check("settings apply inside transactions", appliedSettings)
 	check("prepared statements across a moving tenant", moving)
 	check("transaction commit, rollback and savepoint", transactions)
 	check("error in a transaction, then the connection is reused", errorThenReuse)

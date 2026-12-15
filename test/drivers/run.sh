@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Client drivers other than pgx through the proxy, while the tenant moves:
-# pgJDBC, psycopg, node-postgres and lib/pq.
+# pgJDBC, psycopg, node-postgres, lib/pq, asyncpg and database/sql with pgx.
 #   test/drivers/run.sh
 # Needs Docker with Compose and curl. Downloads the drivers on first use
 # (into .cache/drivers, and lib/pq into the Go module cache).
@@ -30,7 +30,13 @@ dc exec -T node sh -c "mkdir -p $js && cp test/drivers/node/package.json test/dr
 dc exec -T -e NODE_PATH=/src/$js/node_modules node node test/drivers/node/driver_test.js || status=$?
 echo "--- lib/pq"
 dc exec -T -w /src/test/drivers/libpq dev go run . || status=$?
-for name in TimeZone default_transaction_isolation search_path; do
+echo "--- asyncpg"
+ap=.cache/drivers/asyncpg-0.30.0
+[ -d $ap ] || dc exec -T python pip install -q --disable-pip-version-check --target $ap "asyncpg==0.30.0"
+dc exec -T -e PYTHONPATH=/src/$ap python python test/drivers/asyncpg/driver_test.py || status=$?
+echo "--- Go database/sql with pgx stdlib"
+dc exec -T dev go run ./test/drivers/pgxstd || status=$?
+for name in TimeZone; do
   dc exec -T dev grep -q "setting \"$name\"" /tmp/proxy.log || { echo "FAIL  no warning in the proxy log for $name"; status=1; }
 done
 echo "--- proxy log (last lines, ramp changes left out)"

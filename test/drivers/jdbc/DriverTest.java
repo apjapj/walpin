@@ -208,15 +208,41 @@ public class DriverTest {
             }
         });
 
-        check("settings the proxy cannot apply are refused at login", () -> {
-            for (String[] t : new String[][] {{"&currentSchema=pg_catalog", "search_path"},
-                                              {"&options=-c%20statement_timeout=1234", "options"}}) {
-                try (Connection c = open(t[0])) {
-                    throw new AssertionError(t[0] + " was accepted");
-                } catch (SQLException e) {
-                    expect(e.getSQLState(), "0A000");
-                    if (!e.getMessage().contains(t[1])) throw new AssertionError(e.getMessage());
+        // Settings sent at login, and settings changed later, are applied to
+        // every transaction, as well as the one that follows.
+        check("currentSchema and options apply inside transactions", () -> {
+            try (Connection c = open("&currentSchema=pg_catalog&options=-c%20statement_timeout=1234%20-c%20default_transaction_isolation=serializable")) {
+                for (int i = 0; i < 3; i++) {
+                    c.setAutoCommit(false);
+                    expect(one(c, "SHOW transaction_isolation"), "serializable");
+                    expect(one(c, "SHOW search_path"), "pg_catalog");
+                    expect(one(c, "SHOW statement_timeout"), "1234ms");
+                    c.commit();
                 }
+            }
+        });
+        check("setTransactionIsolation(SERIALIZABLE) applies to later transactions", () -> {
+            try (Connection c = open("")) {
+                c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+                c.setAutoCommit(false);
+                expect(one(c, "SHOW transaction_isolation"), "serializable");
+                c.commit();
+                expect(one(c, "SHOW transaction_isolation"), "serializable");
+                c.commit();
+            }
+        });
+        check("setSchema applies to later statements", () -> {
+            try (Connection c = open("")) {
+                c.setSchema("pg_catalog");
+                expect(one(c, "SHOW search_path"), "pg_catalog");
+            }
+        });
+        check("settings the proxy cannot apply are refused at login", () -> {
+            try (Connection c = open("&options=-c%20work_mem=1MB")) {
+                throw new AssertionError("work_mem was accepted");
+            } catch (SQLException e) {
+                expect(e.getSQLState(), "0A000");
+                if (!e.getMessage().contains("options")) throw new AssertionError(e.getMessage());
             }
         });
         check("an application name and another time zone are accepted", () -> {
@@ -229,25 +255,6 @@ public class DriverTest {
             }
         });
 
-        // Session settings are not kept. These report what a JDBC application
-        // would see; the proxy log must name each one (run.sh checks).
-        System.out.println("--- session settings made through JDBC");
-        try (Connection c = open("")) {
-            c.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
-            c.setAutoCommit(false);
-            System.out.println("setTransactionIsolation(SERIALIZABLE), next transaction runs at: " + one(c, "SHOW transaction_isolation"));
-            c.commit();
-        }
-        try (Connection c = open("")) {
-            c.setReadOnly(true);
-            c.setAutoCommit(false);
-            System.out.println("setReadOnly(true), next transaction read only: " + one(c, "SHOW transaction_read_only"));
-            c.commit();
-        }
-        try (Connection c = open("")) {
-            c.setSchema("pg_catalog");
-            System.out.println("setSchema(pg_catalog), next statement sees: " + one(c, "SHOW search_path"));
-        }
         System.out.println(failed == 0 ? "all checks passed" : failed + " checks failed");
         System.exit(failed == 0 ? 0 : 1);
     }

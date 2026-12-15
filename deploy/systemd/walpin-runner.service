@@ -1,0 +1,25 @@
+# walpin runner. Install as /etc/systemd/system/walpin-runner.service, after
+# putting the binary in /usr/local/bin and the settings in /etc/walpin/runner.env
+# (see runner.env.example). Then: systemctl enable --now walpin-runner
+[Unit]
+Description=walpin runner
+Documentation=https://github.com/apjapj/walpin
+Wants=network-online.target
+After=network-online.target
+# Keep trying however long the pin store or a cluster is away.
+StartLimitIntervalSec=0
+
+[Service]
+EnvironmentFile=/etc/walpin/runner.env
+ExecStart=/usr/local/bin/walpin run -metrics-listen 127.0.0.1:9188
+# A proxy that has been fenced exits and must be started again.
+Restart=always
+RestartSec=1
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

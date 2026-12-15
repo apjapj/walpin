@@ -5,6 +5,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -21,6 +23,10 @@ func checkCmd(args []string) int {
 	blueSlot := fs.String("blue-slot", "from_blue", "slot on blue used by green's subscription")
 	greenSlot := fs.String("green-slot", "from_green", "slot on green used by blue's subscription")
 	proxyRole := fs.String("proxy-role", "", "role the proxy connects as; checks what its clients could do to the guard")
+	runnerRole := fs.String("runner-role", "", "role the runner connects as; not reported as a writer that bypasses the proxy")
+	allowRole := fs.String("allow-role", "", "comma-separated roles also allowed to connect (read-only jobs, monitoring)")
+	walWarn := fs.String("wal-warn", "1GiB", "warn when a replication slot retains more WAL than this (0 turns it off)")
+	walFail := fs.String("wal-fail", "0", "fail when a replication slot retains more WAL than this (0 turns it off)")
 	fs.Parse(args)
 	if *blue == "" {
 		*blue = os.Getenv("WALPIN_BLUE")
@@ -29,37 +35,70 @@ func checkCmd(args []string) int {
 		*green = os.Getenv("WALPIN_GREEN")
 	}
 	if *blue == "" || *green == "" {
-		fmt.Fprintln(os.Stderr, "usage: walpin check -blue DSN -green DSN [-blue-slot NAME] [-green-slot NAME] [-proxy-role NAME]")
+		fmt.Fprintln(os.Stderr, "usage: walpin check -blue DSN -green DSN [-blue-slot NAME] [-green-slot NAME] [-proxy-role NAME] [-runner-role NAME] [-allow-role A,B] [-wal-warn SIZE] [-wal-fail SIZE]")
 		return 2
+	}
+	warnBytes, err := parseBytes(*walWarn)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "walpin check: -wal-warn:", err)
+		return 2
+	}
+	failBytes, err := parseBytes(*walFail)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "walpin check: -wal-fail:", err)
+		return 2
+	}
+	var allowed []string
+	for _, r := range append([]string{*proxyRole, *runnerRole}, strings.Split(*allowRole, ",")...) {
+		if r = strings.TrimSpace(r); r != "" {
+			allowed = append(allowed, r)
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	worst := check.OK
-	for _, c := range []struct {
-		cl   pin.Cluster
-		dsn  string
-		slot string
-	}{{pin.Blue, *blue, *blueSlot}, {pin.Green, *green, *greenSlot}} {
-		conn, err := pgx.Connect(ctx, c.dsn)
-		if err != nil {
-			// The message may echo the connection string's parts; say only that it failed.
-			fmt.Printf("%-5s FAIL     cannot connect (check host, port, user and password)\n", c.cl)
-			worst = check.Fail
-			continue
-		}
-		rs := check.Cluster(ctx, c.cl, conn, c.slot)
-		if *proxyRole == "" {
-			rs = append(rs, check.Result{Cluster: c.cl, Level: check.Warn, Message: "proxy role not checked (give -proxy-role)"})
-		} else {
-			rs = append(rs, check.ProxyRole(ctx, c.cl, conn, *proxyRole)...)
-		}
-		conn.Close(ctx)
+	show := func(rs []check.Result) {
 		for _, r := range rs {
 			fmt.Printf("%-5s %-8s %s\n", r.Cluster, r.Level, r.Message)
 		}
 		if w := check.Worst(rs); w > worst {
 			worst = w
 		}
+	}
+	conns := map[pin.Cluster]*pgx.Conn{}
+	for _, c := range []struct {
+		cl  pin.Cluster
+		dsn string
+	}{{pin.Blue, *blue}, {pin.Green, *green}} {
+		conn, err := pgx.Connect(ctx, c.dsn)
+		if err != nil {
+			// The message may echo the connection string's parts; say only that it failed.
+			show([]check.Result{{Cluster: c.cl, Level: check.Fail, Message: "cannot connect (check host, port, user and password)"}})
+			continue
+		}
+		defer conn.Close(ctx)
+		conns[c.cl] = conn
+	}
+	slots := map[pin.Cluster]string{pin.Blue: *blueSlot, pin.Green: *greenSlot}
+	for _, cl := range []pin.Cluster{pin.Blue, pin.Green} {
+		conn := conns[cl]
+		if conn == nil {
+			continue
+		}
+		rs := check.Cluster(ctx, cl, conn, slots[cl])
+		if *proxyRole == "" {
+			rs = append(rs, check.Result{Cluster: cl, Level: check.Warn, Message: "proxy role not checked (give -proxy-role)"})
+		} else {
+			rs = append(rs, check.ProxyRole(ctx, cl, conn, *proxyRole)...)
+		}
+		rs = append(rs, check.Tables(ctx, cl, conn)...)
+		rs = append(rs, check.LargeObjects(ctx, cl, conn)...)
+		rs = append(rs, check.SlotWAL(ctx, cl, conn, warnBytes, failBytes)...)
+		rs = append(rs, check.OtherWriters(ctx, cl, conn, allowed)...)
+		show(rs)
+	}
+	if conns[pin.Blue] != nil && conns[pin.Green] != nil {
+		show(check.Sequences(ctx, conns[pin.Blue], conns[pin.Green]))
 	}
 	switch worst {
 	case check.Fail:
@@ -71,4 +110,24 @@ func checkCmd(args []string) int {
 		fmt.Println("\nready")
 	}
 	return 0
+}
+
+// parseBytes reads a size such as 0, 500000, 512MiB or 1GiB.
+func parseBytes(s string) (int64, error) {
+	s = strings.TrimSpace(s)
+	mult := int64(1)
+	for _, u := range []struct {
+		suffix string
+		mult   int64
+	}{{"KiB", 1 << 10}, {"MiB", 1 << 20}, {"GiB", 1 << 30}, {"TiB", 1 << 40}} {
+		if strings.HasSuffix(s, u.suffix) {
+			s, mult = strings.TrimSpace(strings.TrimSuffix(s, u.suffix)), u.mult
+			break
+		}
+	}
+	n, err := strconv.ParseFloat(s, 64)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("want a size such as 0, 512MiB or 1GiB")
+	}
+	return int64(n * float64(mult)), nil
 }

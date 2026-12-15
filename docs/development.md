@@ -29,3 +29,12 @@ With the Go version named in `go.mod` installed, the same scripts run without `d
 ## CI
 `.github/workflows/test.yml` runs `dev/test-all.sh` and builds the image on
 GitHub. It is skipped on other forges.
+
+## CI
+- **Forgejo** (`.forgejo/workflows/test.yml`): gofmt, `go vet` with every build
+  tag, and the Go tests that need no database. The runner has no Docker socket
+  for jobs, so the database suites do not run there.
+- **GitHub** (`.github/workflows/test.yml`): `dev/test-all.sh` and the image
+  build, with Docker.
+- Before a release, run `dev/test-all.sh` locally: it is the only run that covers
+  the proxy, drivers, chaos, demo and runner suites.

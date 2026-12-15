@@ -1,0 +1,95 @@
+# Production readiness
+
+An honest checklist of what walpin would need before it could be called
+production-ready, and what is true today. Status is one of **done** (a test or
+document exists), **partial** (some of it is shown) or **open**. Each open item
+links to a test in the [test plan](test-plan.md).
+
+For what users may and may not expect today, see [limits](limits.md).
+
+## Summary
+walpin is credible for **planned, supervised migrations** and has a careful
+consistency test suite. It has **no production history**, one maintainer and no
+tested high-availability story for the proxy. Until the items marked open below
+are closed, use it on staging copies of real traffic, not unattended on
+business-critical systems.
+
+## 1. Correctness
+| Item | Status | Evidence or test |
+|---|---|---|
+| No stale reads with pins during a migration under load, forwards and back | done | [chaos tests](../test/chaos/README.md); the same load without pins goes wrong |
+| One tenant never written on both sides when hosts disagree | done | chaos: two proxies at 0% and 100% |
+| Busy tenants can be moved by draining | done | chaos busy-tenant test; SQLite lock starvation fixed in 0.31.1. Drains hold new transactions and clients see no error (0 errors required by the test) |
+| A short pin-store or cluster failure does not end client sessions | partial | `-begin-wait` retries Begin for 5s (`test/proxy/beginwait_test.go`); longer failures still end the session, and the library offers no retryable error without [a patch](proxy.md#limits); tested with a real PostgreSQL store refusing connections for 1, 3 and 8 s (`TestStoreOutage`)and a hung store for 1 to 12 s; a real standby promotion is not. [Runbook](runbook-failover.md) |
+| Stale reads and errors across PostgreSQL versions | partial | 16→17, 16→18, 17→17, 17→18, 17→19.0, 18→18, 18→19.0, 19.0→19.0 and 19.0→18 passed; 19 pairs repeated on idle hosts |
+| Conflicting writes under replication lag and partition | open | T3.4, T3.5 |
+| Behaviour with DDL, sequences and large objects | partial | `walpin check` and `walpin drift` detect the setups (T2.2 to T2.4 checkers, tested); the consequences are not yet shown under load (T2.1 to T2.4) |
+
+## 2. Protocol and driver coverage
+| Item | Status | Evidence or test |
+|---|---|---|
+| Simple and extended protocol, prepared statements, savepoints, errors | done | `test/drivers/run.sh` with five drivers |
+| COPY, cancel, pipeline mode | partial | where the driver has them; large COPY untested (T1.4) |
+| ORMs and frameworks | open | T1.5. Drivers: also `database/sql` with pgx stdlib and asyncpg (T1.2); Ruby `pg` and Npgsql open |
+| Pooler in front (PgBouncer, other poolers) | partial | smoke test only (T1.6) |
+| Session-state behaviour documented and tested | done | [session state](proxy.md#session-state-is-not-kept), `test/proxy/session_test.go` |
+| Odd client behaviour: oversize messages, slow clients, aborted connections | open | T1.7 |
+
+## 3. Failure behaviour
+| Item | Status | Evidence or test |
+|---|---|---|
+| Proxy killed with transactions in flight | done | `test/proxy/crash_test.go`, [reaper](reaper.md); and 100 kills under load with the ramp flipping, no stale read, every record cleared (T3.9, `TestPlanT3_9`) |
+| Pin store failover (PostgreSQL store, synchronous standby) | partial | one scripted run each; longer outages untested (T3.1) |
+| Pin store unreachable: proxy fails closed for writes | partial | documented in [design](design.md); not proven under a timed outage (T3.1) |
+| Runner dead or slow | partial | T3.3 (`TestPlanT3_3`): runner stopped up to 10 min, killed mid-drain, two runners; 0 stale reads, 0 errors; no tenant moves without a runner |
+| Replication link down or slow | partial | chaos stalls replication in each direction for short periods; long outages open (T3.4) |
+| Network partition between proxy and one cluster | open | T3.5 |
+| A cluster lost mid-move | open | T3.6 |
+| Disk full on the pin store or a replication slot | open | T3.7 |
+
+## 4. High availability and operations
+| Item | Status | Evidence or test |
+|---|---|---|
+| More than one proxy sharing a store | done | tested across processes and, for the PostgreSQL store, hosts |
+| Documented HA layout for the proxy and the runner | open | T4.1 writes it, T4.2 tests it |
+| Rolling restart of proxies without dropped transactions | partial | graceful shutdown tested; end-to-end rolling restart open (T4.3) |
+| Upgrade path between walpin versions (store format, lock files) | open | T4.4 |
+| Backup and restore of the pin store | open | T4.5 |
+| Metrics, status and check commands | done | [operating](operating.md) |
+| Tenants added or removed without a restart | done | `TestReloadTenants`; with `-tenants-file` only, on each proxy |
+| A fenced proxy is restarted | partial | [samples](operating.md#running-it-as-a-service) tried once each under systemd and Compose; not part of `dev/test-all.sh` |
+| Alerts and runbook | partial | alert suggestions exist; one runbook, for [pin-store failover and `-begin-wait`](runbook-failover.md); none for stuck drain, stuck pin, slot not readable (T4.6) |
+
+## 5. Performance and scale
+| Item | Status | Evidence or test |
+|---|---|---|
+| Throughput and what limits it | done | [proxy](proxy.md#what-limits-the-postgresql-store) |
+| Many tenants (thousands) | partial | T5.1: 1,000 and 10,000 tenants, 20 busy, both stores, no error or stale read ([results](test-plan.md#scale-results-t51)); thousands busy or connected at once not tested |
+| Long soak (days) without leaks or growth | open | T5.2 |
+| Latency added by the proxy at the 99th percentile | partial | cost measured; tail latency under mixed load open (T5.3) |
+| Large transactions and long transactions during a drain | open | T5.4 |
+
+## 6. Security
+| Item | Status | Evidence or test |
+|---|---|---|
+| SCRAM login and server TLS | done | `test/proxy/auth_test.go` |
+| A user limited to listed tenants at login | done | `TestTenantAllowlist` in `test/proxy/auth_test.go`. Name check only, not row isolation: see [limits](limits.md) |
+| Isolation between tenants (rows, roles) | open (not planned) | one shared role; use separate databases if tenants must not see each other |
+| Least-privilege roles checked by `walpin check` | done | [operating](operating.md) |
+| Client certificates, per-tenant authorisation | open | not planned; documented as a limit |
+| Third-party review or fuzzing of the protocol layer | open | T1.7, T6.1 |
+
+## 7. Project maturity
+| Item | Status |
+|---|---|
+| A real migration with real traffic, written up with its problems | open |
+| Published release and container image | open (no image is published) |
+| 1.0 with a compatibility and support policy | open |
+| More than one maintainer | open |
+| Documented, tested supported-versions matrix | partial ([limits](limits.md)) |
+
+## How to use this page
+Close the open items in the order of risk to *your* use: failure behaviour (3)
+and operations (4) first for unattended use, protocol coverage (2) if your
+stack is not on the tested list. Each closed item should leave a repeatable test
+and a log, not only a statement.

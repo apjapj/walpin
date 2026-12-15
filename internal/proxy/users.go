@@ -15,6 +15,8 @@ import (
 type User struct {
 	Name     string
 	verifier *scram.Verifier
+	// Tenants, if not empty, are the only tenants the user may connect to.
+	Tenants []string
 }
 
 // ParseAuthFile reads users in PgBouncer's auth_file format, so the same file
@@ -27,13 +29,33 @@ type User struct {
 // starting with ';' are comments, and anything after the second field is
 // ignored. MD5 hashes are refused: they cannot be used with SCRAM. Errors name
 // the line, never its contents.
+//
+// A user may be limited to some tenants with a line that PgBouncer and earlier
+// versions of walpin read as a comment:
+//
+//	;walpin: "report" tenants=acme,globex
+//
+// Without one, a user may connect to every tenant.
 func ParseAuthFile(r io.Reader) ([]User, error) {
 	var users []User
 	seen := map[string]bool{}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 64*1024)
+	allow := map[string][]string{}
+	allowLine := map[string]int{}
 	for n := 1; sc.Scan(); n++ {
 		line := strings.TrimSpace(sc.Text())
+		if rest, ok := strings.CutPrefix(line, ";walpin:"); ok {
+			name, tenants, err := parseDirective(rest)
+			if err != nil {
+				return nil, fmt.Errorf("auth file line %d: %w", n, err)
+			}
+			if allowLine[name] != 0 {
+				return nil, fmt.Errorf("auth file line %d: tenants of a user are set twice (line %d)", n, allowLine[name])
+			}
+			allow[name], allowLine[name] = tenants, n
+			continue
+		}
 		if line == "" || strings.HasPrefix(line, ";") {
 			continue
 		}
@@ -68,8 +90,42 @@ func ParseAuthFile(r io.Reader) ([]User, error) {
 	if len(users) == 0 {
 		return nil, errors.New("auth file has no users")
 	}
+	for name, n := range allowLine {
+		if !seen[name] {
+			return nil, fmt.Errorf("auth file line %d: tenants are set for a user that is not in the file", n)
+		}
+	}
+	for i := range users {
+		users[i].Tenants = allow[users[i].Name]
+	}
 	return users, nil
 }
+
+// parseDirective reads what follows ";walpin:": a quoted user name, then
+// tenants=a,b,c.
+func parseDirective(rest string) (user string, tenants []string, err error) {
+	rest = strings.TrimSpace(rest)
+	f, err := quotedFields(rest, 1)
+	if err != nil {
+		return "", nil, fmt.Errorf("walpin directive: %w", err)
+	}
+	// What follows the closing quote of the name.
+	after := strings.TrimSpace(strings.TrimPrefix(rest, quoteField(f[0])))
+	list, ok := strings.CutPrefix(after, "tenants=")
+	if !ok || f[0] == "" {
+		return "", nil, errors.New(`walpin directive: want ;walpin: "user" tenants=name,name`)
+	}
+	for _, t := range strings.Split(list, ",") {
+		if t = strings.TrimSpace(t); t == "" {
+			return "", nil, errors.New("walpin directive: empty tenant name; to let a user in nowhere, remove the user")
+		}
+		tenants = append(tenants, t)
+	}
+	return f[0], tenants, nil
+}
+
+// quoteField writes a field as quotedFields reads it.
+func quoteField(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
 
 // quotedFields reads the first n double-quoted fields of a line.
 func quotedFields(line string, n int) ([]string, error) {

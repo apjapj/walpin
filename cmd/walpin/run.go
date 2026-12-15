@@ -129,6 +129,7 @@ func run(args []string) int {
 	}
 	if *metrics != "" {
 		src := obs.Source{Store: s, Positions: c, Extra: func(w io.Writer) {
+			writeStoreMetrics(w, s)
 			fmt.Fprintln(w, "# HELP walpin_runner_drains_total Automatic drains of busy tenants, by outcome.")
 			fmt.Fprintln(w, "# TYPE walpin_runner_drains_total counter")
 			fmt.Fprintf(w, "walpin_runner_drains_total{outcome=\"started\"} %d\n", stats.Started.Load())
@@ -209,6 +210,7 @@ func proxyCmd(args []string) int {
 	green := fs.String("green", "", "connection string for green (env WALPIN_GREEN)")
 	listen := fs.String("listen", "127.0.0.1:6432", "host:port to listen on; other than loopback needs -auth-file and TLS")
 	tenants := fs.String("tenants", envOr("WALPIN_TENANTS", ""), "comma-separated tenant names: the databases clients may connect to (env WALPIN_TENANTS)")
+	tenantsFile := fs.String("tenants-file", envOr("WALPIN_TENANTS_FILE", ""), "file of tenant names instead of -tenants, one or more per line, # starts a comment; reread on SIGHUP (env WALPIN_TENANTS_FILE)")
 	migration := fs.String("migration-id", "default", "seed that spreads tenants over the ramp")
 	percent := fs.Int("percent", 0, "share of tenants to send to green, 0 to 100; unpinned tenants only")
 	percentFile := fs.String("percent-file", "", "file holding the percentage instead of -percent; the proxy rereads it on SIGHUP")
@@ -220,7 +222,10 @@ func proxyCmd(args []string) int {
 	shutdownTimeout := fs.Duration("shutdown-timeout", 30*time.Second, "on SIGTERM, how long transactions in flight may finish before the proxy exits anyway")
 	lease := fs.Duration("lease-ttl", 10*time.Second, "how long a heartbeat keeps this proxy alive; after that the runner reaps it")
 	maxConns := fs.Int("max-conns", 20, "most connections the proxy keeps to each cluster, shared by all clients")
+	maxClients := fs.Int("max-client-conns", 1000, "most client connections admitted at once; more are refused (SQLSTATE 53300)")
+	maxPending := fs.Int("max-pending-logins", 100, "most connections negotiating TLS or logging in at once; more are closed")
 	allowIgnored := fs.Bool("allow-ignored-settings", false, "let in clients that ask for connection settings the proxy cannot apply, with a warning, instead of refusing them")
+	beginWait := fs.Duration("begin-wait", 5*time.Second, "how long to retry a transaction that cannot start (pin store or cluster briefly unreachable) before the client's session ends; 0 fails at once")
 	fs.Parse(args)
 	if *blue == "" {
 		*blue = os.Getenv("WALPIN_BLUE")
@@ -236,9 +241,27 @@ func proxyCmd(args []string) int {
 		fmt.Fprintln(os.Stderr, "walpin proxy: -max-conns must be 1 to 10000")
 		return 2
 	}
-	if *blue == "" || *green == "" || *tenants == "" || *percent < 0 || *percent > 100 {
-		fmt.Fprintln(os.Stderr, "walpin proxy: -blue, -green and -tenants are required, and -percent must be 0 to 100")
+	if *maxClients < 1 || *maxClients > 1000000 || *maxPending < 1 || *maxPending > 100000 {
+		fmt.Fprintln(os.Stderr, "walpin proxy: -max-client-conns must be 1 to 1000000 and -max-pending-logins 1 to 100000")
 		return 2
+	}
+	if *blue == "" || *green == "" || (*tenants == "" && *tenantsFile == "") || *percent < 0 || *percent > 100 {
+		fmt.Fprintln(os.Stderr, "walpin proxy: -blue, -green and -tenants or -tenants-file are required, and -percent must be 0 to 100")
+		return 2
+	}
+	if *tenants != "" && *tenantsFile != "" {
+		fmt.Fprintln(os.Stderr, "walpin proxy: use -tenants or -tenants-file, not both")
+		return 2
+	}
+	var names []string
+	if *tenantsFile == "" {
+		names = strings.Split(*tenants, ",")
+	} else {
+		var err error
+		if names, err = readTenants(*tenantsFile); err != nil {
+			log.Printf("walpin proxy: %v", err)
+			return 1
+		}
 	}
 	setPercent := false
 	fs.Visit(func(f *flag.Flag) { setPercent = setPercent || f.Name == "percent" })
@@ -276,32 +299,41 @@ func proxyCmd(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	starting := newStartup()
 	s, err := store.open(ctx, *minHold)
+	starting.done("pin store")
 	if err != nil {
-		log.Printf("walpin proxy: %v", err)
+		log.Printf("walpin proxy: %v (after %v)", err, starting)
 		return 1
 	}
 	defer s.Close()
 	c, err := pg.Open(ctx, pg.Config{BlueDSN: *blue, GreenDSN: *green})
+	starting.done("clusters")
 	if err != nil {
-		log.Printf("walpin proxy: %v", err)
+		log.Printf("walpin proxy: %v (after %v)", err, starting)
 		return 1
 	}
 	defer c.Close()
 	warnRole(ctx, *blue, *green)
+	starting.done("role check")
 	p, err := proxy.Start(ctx, proxy.Options{
 		Store: s, BlueDSN: *blue, GreenDSN: *green, LSN: c, Guard: c, LeaseTTL: *lease, Listen: *listen, Users: users, TLS: tlsConf,
-		Tenants:   strings.Split(*tenants, ","),
+		Tenants:   names,
 		Preferred: func(t string) pin.Cluster { return rmp.Preferred(*migration, t) },
 		Logf:      log.Printf,
+		Step:      starting.done,
 
 		AllowIgnoredSettings: *allowIgnored,
+		BeginWait:            *beginWait,
 		MaxConns:             int32(*maxConns),
+		MaxClientConns:       int32(*maxClients),
+		MaxPendingLogins:     *maxPending,
 	})
 	if err != nil {
-		log.Printf("walpin proxy: %v", err)
+		log.Printf("walpin proxy: %v (after %v)", err, starting)
 		return 1
 	}
+	log.Printf("walpin proxy: started in %v", starting)
 	if *metrics != "" {
 		ready := func() error {
 			select {
@@ -316,6 +348,7 @@ func proxyCmd(args []string) int {
 		}
 		src := obs.Source{Store: s, Ready: ready, Extra: func(w io.Writer) {
 			p.WriteMetrics(w)
+			writeStoreMetrics(w, s)
 			fmt.Fprintln(w, "# HELP walpin_ramp_percent Share of unpinned tenants sent to green.")
 			fmt.Fprintln(w, "# TYPE walpin_ramp_percent gauge")
 			fmt.Fprintf(w, "walpin_ramp_percent %d\n", rmp.Percent())
@@ -337,7 +370,7 @@ func proxyCmd(args []string) int {
 	}
 	log.Printf("walpin %s proxy listening on %s, %s", versionString(), p.Addr(), rmp.Get().Describe())
 	tenantSet := map[string]bool{}
-	for _, tn := range strings.Split(*tenants, ",") {
+	for _, tn := range names {
 		tenantSet[tn] = true
 	}
 	warnUnknown(*rmp.Get(), tenantSet)
@@ -348,16 +381,21 @@ func proxyCmd(args []string) int {
 	for {
 		select {
 		case <-hup:
-			if *authFile != "" {
-				if n, err := reloadUsers(p, *authFile); err != nil {
-					log.Printf("walpin proxy: users not changed: %v", err)
+			if *tenantsFile != "" || *authFile != "" {
+				if names, err := reload(p, *tenantsFile, *authFile); err != nil {
+					log.Printf("walpin proxy: tenants and users not changed: %v", err)
 				} else {
-					log.Printf("walpin proxy: users reloaded: %d", n)
+					if names != nil {
+						tenantSet = map[string]bool{}
+						for _, tn := range names {
+							tenantSet[tn] = true
+						}
+					}
 				}
 			}
 			if *percentFile == "" {
-				if *authFile == "" {
-					log.Printf("walpin proxy: SIGHUP ignored: no -percent-file or -auth-file")
+				if *authFile == "" && *tenantsFile == "" {
+					log.Printf("walpin proxy: SIGHUP ignored: no -percent-file, -tenants-file or -auth-file")
 				}
 				continue
 			}
@@ -407,13 +445,34 @@ func readUsers(path string) ([]proxy.User, error) {
 	return proxy.ParseAuthFile(f)
 }
 
-// reloadUsers rereads the auth file. A bad or empty file changes nothing.
-func reloadUsers(p *proxy.Proxy, path string) (int, error) {
-	users, err := readUsers(path)
-	if err != nil {
-		return 0, err
+// reload rereads the tenants and users files, whichever are given, and applies
+// both or neither. It returns the new tenant names, or nil without a file. A bad
+// or empty file changes nothing.
+func reload(p *proxy.Proxy, tenantsFile, authFile string) (names []string, err error) {
+	if tenantsFile != "" {
+		if names, err = readTenants(tenantsFile); err != nil {
+			return nil, err
+		}
 	}
-	return len(users), p.SetUsers(users)
+	var users []proxy.User
+	if authFile != "" {
+		if users, err = readUsers(authFile); err != nil {
+			return nil, err
+		}
+		if len(users) == 0 {
+			return nil, errors.New("proxy: no users")
+		}
+	}
+	if err := p.Reload(names, users); err != nil {
+		return nil, err
+	}
+	if names != nil {
+		log.Printf("walpin proxy: tenants reloaded: %d", len(names))
+	}
+	if users != nil {
+		log.Printf("walpin proxy: users reloaded: %d", len(users))
+	}
+	return names, nil
 }
 
 // warnRole logs a warning for each cluster where clients, whose SQL runs as the

@@ -14,4 +14,4 @@ replicate_both_ways customers
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 go build -o "$tmp/walpin" ./cmd/walpin
-WALPIN_BIN="$tmp/walpin" go test -tags proxy -count=1 -v -run 'TestChaos' -timeout 10m ./test/proxy
+WALPIN_BIN="$tmp/walpin" go test -tags proxy -count=1 -v -run "${WALPIN_RUN:-TestChaos}" -timeout 10m ./test/proxy

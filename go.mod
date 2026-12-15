@@ -3,7 +3,7 @@ module github.com/apjapj/walpin
 go 1.26.0
 
 require (
-	github.com/DataDog/pg-proxy v0.0.0-20261204184601-da457549ea18
+	github.com/DataDog/pg-proxy v0.1.0
 	github.com/jackc/pgx/v5 v5.13.0
 	modernc.org/sqlite v1.64.0
 )

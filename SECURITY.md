@@ -12,8 +12,9 @@ Only the latest release gets fixes.
 control layer.
 - Every client statement runs on the clusters as the role in the proxy's
   connection strings, whoever logged in to the proxy.
-- Every user may connect to every tenant. A tenant name selects a pin; it does
-  not isolate rows.
+- A user may connect to every tenant unless the auth file
+  [limits it](docs/proxy.md#limiting-a-user-to-some-tenants). A tenant name selects a pin; it does
+  not isolate rows, and the limit only checks the name given at login.
 - Server connections are shared. Session state is removed between transactions,
   but wire-protocol prepared statements remain, readable by other clients
   ([details](docs/proxy.md#session-state-is-not-kept)).

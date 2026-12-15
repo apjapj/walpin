@@ -7,7 +7,9 @@ ended. The [runner](runner.md) releases the pin once the other cluster has caugh
 up, so a tenant moved from blue to green reads its own writes at every step.
 
 It is built on [DataDog/pg-proxy](https://github.com/DataDog/pg-proxy)
-(Apache-2.0), pinned to a commit because the library has no releases.
+(Apache-2.0), pinned to a release (v0.1.0 since walpin 0.36.0; before that a commit).
+`dev/check-pgproxy.sh` says whether upstream has a newer one, see
+[Updating the library](#updating-the-library).
 
 ## Use
 ```bash
@@ -37,6 +39,7 @@ walpin proxy -store /var/lib/walpin/pins.db -tenants acme,globex \
 | `-store-timeout` | 5s | Longest one call to the PostgreSQL store may take |
 | `-blue`, `-green` | `$WALPIN_BLUE`, `$WALPIN_GREEN` | Connection strings |
 | `-tenants` | `$WALPIN_TENANTS` | Names clients may connect to. Others are refused |
+| `-tenants-file` | `$WALPIN_TENANTS_FILE` | The same names from a file, instead of `-tenants`: one or more per line (comma-separated), `#` lines are comments. For long lists: an argument or environment variable is capped at 128 KiB on Linux. Reread on `SIGHUP`, see below |
 | `-percent` | 0 | Share of unpinned tenants sent to green |
 | `-percent-file` | none | A file holding the percentage, and optionally tenants fixed to a cluster, instead of `-percent`; reread on `SIGHUP`, see below |
 | `-shutdown-timeout` | 30s | On `SIGTERM`, how long transactions in flight may finish before the proxy exits anyway |
@@ -47,7 +50,10 @@ walpin proxy -store /var/lib/walpin/pins.db -tenants acme,globex \
 | `-tls-cert-file`, `-tls-key-file` | none | Server certificate and key (PEM). Setting them makes TLS mandatory |
 | `-lease-ttl` | 10s | How long a heartbeat keeps the proxy alive |
 | `-max-conns` | 20 | Most connections to each cluster, shared by all clients. Each cluster must allow this many, plus what else connects |
-| `-allow-ignored-settings` | off | Warn instead of refusing, see [settings](#settings-the-proxy-cannot-apply) |
+| `-max-client-conns` | 1000 | Most client connections at once; more are refused with SQLSTATE 53300 ("pg-proxy is at capacity"). Also the most per user. Each costs memory and a file descriptor: raise `ulimit -n` to match |
+| `-max-pending-logins` | 100 | Most connections still negotiating TLS or logging in; more are closed. Raise it if many clients reconnect at once |
+| `-begin-wait` | 5s | How long a transaction that cannot start is retried before the client's session ends, see [Limits](#limits). 0 fails at once |
+| `-allow-ignored-settings` | off | Warn instead of refusing, see [client settings](#client-settings) |
 
 ## What it does per transaction
 1. When a transaction starts, `Begin` in the pin store: an unpinned tenant goes
@@ -86,8 +92,37 @@ SCRAM-SHA-256, which every current driver supports.
 
 These are logins to the proxy and have nothing to do with the roles on the
 clusters: the proxy always connects to them as the role in `-blue` and `-green`.
-Every user may connect to every tenant, so the tenant name selects a pin and is
-not an access boundary; rows are not isolated by it.
+By default a user may connect to every tenant.
+
+### Limiting a user to some tenants
+A line that starts with `;walpin:` after the user's own line limits that user to
+the listed tenants (since 0.35.0):
+
+```text
+"app"    "plain-text password"
+"report" "another password"
+;walpin: "report" tenants=acme,globex
+```
+PgBouncer and earlier versions of walpin read it as a comment, so one file can
+still serve both (an old walpin ignores the limit, though: do not go back to one
+with a file that relies on it). A user without such a line may use every tenant.
+The directive may come before or after the user's line; a user can have only one,
+with at least one tenant, each in `-tenants`. Anything else makes the file
+invalid: at start the proxy does not run, on `SIGHUP` the old users stay and the
+log says why.
+
+A login for another tenant fails after the password is checked, with SQLSTATE
+`28000` and `user "report" may not connect to tenant "globex"`, so that only
+someone who knows the password learns what the user may use. `walpin_proxy_denied_logins_total`
+counts them and the log names each pair once. A reload applies to new logins;
+open connections stay.
+
+**This stops a client from using the wrong tenant name. It is not row
+isolation.** Every statement still runs as the proxy's database role on a
+database that holds all tenants, so a client that may use only `acme` can still
+read `globex`'s rows with SQL. Trusted applications only; see
+[SECURITY.md](../SECURITY.md). Without `-auth-file` there are no users and no
+limits.
 
 TLS is server-side only: no client certificates. It needs TLS 1.2 or later.
 Traffic from the proxy to the clusters is set by the connection strings, for
@@ -98,6 +133,14 @@ example `sslmode=verify-full` and `sslrootcert=...`.
 stay, including those of a removed user: restart the proxy to cut them off. A
 file that is missing, empty or invalid changes nothing, and the log says so.
 Replace the file whole (write a temporary file, then rename it).
+
+**Changing tenants:** with `-tenants-file`, edit the file and send `SIGHUP`;
+the log says `tenants reloaded: 12`. New connections follow the new list.
+Connections already open stay, including those to a removed tenant: restart the
+proxy to cut them off. The tenants and users files are applied together: if
+either is missing, empty or invalid, or a user is limited to a tenant that is not
+listed, neither changes. Replace a file whole (write a temporary file, then
+rename it): a half-written list would drop tenants. Every proxy needs the signal.
 
 A bad configuration stops the proxy at start: a non-loopback address without
 logins or without TLS, an MD5 hash, an unreadable certificate.
@@ -189,6 +232,32 @@ so measure the proxy on the disk you will use.
 Each transaction costs the proxy the guard and WAL-count statements at both ends,
 the clean-up of the connection, two durable writes to the pin store (shared
 between concurrent transactions by group commit), and one extra network hop.
+
+### What applying client settings costs
+None in round trips. A transaction makes two messages to the cluster at its
+start (the guard, which since 0.33.0 also sets the client's settings and reads
+the watched ones; the WAL count) and three at its end (leave the guard and read
+the watched settings; the WAL count; the clean-up), as in 0.32.0, which read the
+watched settings in the clean-up instead. The extra statements are a
+`set_config` per setting and one more read of the watched settings in the
+messages that were there already.
+
+Measured on 0.32.0 and 0.33.0 with `test/proxy/profile.sh` (one 4-core machine,
+8-second runs, the same insert transaction, two rounds each in alternating
+order, mean latency, clients without settings). The store in memory shows the
+proxy itself; the SQLite store on this machine's slow disk is dominated by it:
+
+| | 0.32.0 | 0.33.0 |
+|---|---|---|
+| 1 client, store in memory | 8.2 and 10.6 ms | 8.4 and 7.2 ms |
+| 4 clients, store in memory | 13.6 and 16.2 ms | 76.7 and 9.8 ms |
+| 1 client, SQLite on disk | 31.0 and 31.7 ms | 28.6 and 31.8 ms |
+| 4 clients, SQLite on disk | 57.3 and 58.0 ms | 57.6 and 54.1 ms |
+
+The one slow 0.33.0 run (4 clients, store in memory, first round, 53 tps) was
+not repeated in the second round and coincided with other work on the machine;
+no difference between the versions can be read from these runs. They are not
+precise enough to show a cost of a fraction of a millisecond.
 
 ### On one machine
 Measured on 0.28.1: an idle 4-core machine with a consumer SATA SSD (about 6 ms
@@ -508,7 +577,7 @@ transaction left behind (tested in `test/proxy/session_test.go`):
 
 | A client uses | What happens |
 |---|---|
-| `SET` | Gone after the transaction. Use `SET LOCAL` |
+| `SET` | Gone from the connection after the transaction. The [settings below](#client-settings) are applied again to the client's next transactions; any other `SET` is lost. `SET LOCAL` always works |
 | Temporary tables | Dropped after the transaction |
 | SQL `PREPARE` | Deallocated after the transaction. Use the wire protocol's prepared statements |
 | Session advisory locks | Released after the transaction |
@@ -517,13 +586,38 @@ transaction left behind (tested in `test/proxy/session_test.go`):
 
 An autocommit statement is a transaction of its own.
 
-### Settings the proxy cannot apply
-A client's settings do not reach the server. Seen with pgJDBC 42.7.15
-(`test/drivers/run.sh`):
+### Client settings
+The library does not forward a client's settings, and the proxy resets the
+connection when a transaction ends. So walpin keeps them itself (since 0.33.0):
+it remembers, for each client session, what the client asked for at login and
+what it changed later, and sets them on the server connection when each
+transaction starts, in the same message that enters the guard. The reset when
+the transaction ends takes them off again, so the next client does not inherit
+them. Tested with pgx and, through `test/drivers/run.sh`, with pgJDBC,
+psycopg, node-postgres and lib/pq: SERIALIZABLE and a custom schema are in
+force inside the transactions.
 
-**Sent at login: refused** (SQLSTATE `0A000`, naming the setting), for example
-`currentSchema=` or `options=-c ...`. `-allow-ignored-settings` lets such
-clients in with a warning, and the setting is still not applied.
+**Applied** (login: startup parameter or `options=-c name=value` /
+`--name=value`; later: `SET`, `SET SESSION`, `SET SESSION CHARACTERISTICS`,
+`RESET`):
+
+| Setting | Notes |
+|---|---|
+| `search_path` | pgJDBC's `currentSchema=` and `setSchema(...)` too |
+| `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout` | A number with an optional unit (`us`, `ms`, `s`, `min`, `h`, `d`) |
+| `default_transaction_isolation` | `setTransactionIsolation(...)` and psycopg's `isolation_level` too |
+| `default_transaction_read_only`, `default_transaction_deferrable` | `on`, `off`, `true`, `false`, `yes`, `no`, `0`, `1` |
+| `application_name` | Shows in `pg_stat_activity` while the transaction runs |
+
+A value that fails these checks is refused at login; one PostgreSQL still
+rejects (for example an isolation level the server does not know) fails the
+first transaction, with the server's message. A change after login takes effect
+**from the next transaction**: the statement that makes it, and any transaction
+already open, are not affected. `SET LOCAL` and `SET TRANSACTION` work as
+always, inside their transaction. Settings are kept per client session, so
+another client of the proxy never sees them.
+
+**Sent at login, accepted and not applied**
 
 | Sent at login | |
 |---|---|
@@ -531,27 +625,28 @@ clients in with a warning, and the setting is still not applied.
 | `client_encoding`, `DateStyle`, `IntervalStyle`, `standard_conforming_strings` | Accepted if they match blue's (`SQL_ASCII` too), else refused. Configure green the same |
 | `DateStyle` of `ISO` with another day and month order | **Accepted and not applied**, with a warning: lib/pq always sends `ISO, MDY` |
 | `extra_float_digits` of 1 or more | Accepted |
-| `application_name` | Accepted and not applied |
 | `TimeZone` | **Accepted and not applied**, with a warning if it differs: the server's zone is used in SQL |
-| Anything else | Refused |
+| Anything else (`work_mem`, other `options=-c ...`) | Refused with SQLSTATE `0A000`, naming the setting. `-allow-ignored-settings` lets such clients in with a warning, and the setting is still not applied |
 
-**Made after login: reset, and only reported.** The proxy cannot block the
-statement. This includes `setTransactionIsolation(...)`, after which
-transactions run at **the server's default level**, not for example
-serializable, and `setSchema(...)`. The log names each setting once per tenant,
-and `walpin_proxy_ignored_settings_total` counts it each time a connection is
+**Made after login and not applied: reset, and only reported.** The proxy
+cannot block the statement. The log names each setting once per tenant, and
+`walpin_proxy_ignored_settings_total` counts it each time a connection is
 cleaned. A connection that is closed instead, for example after a failed
-cleanup, is not counted. Watch both.
+cleanup, is not counted. Only these are watched, as reading every setting cost
+too much: `TimeZone`, `DateStyle`, `IntervalStyle`, `client_encoding`,
+`bytea_output`, `transaction_timeout`, `synchronous_commit` and `work_mem`.
+Others are reset without a word. Set those inside each transaction with
+`SET LOCAL`.
 
-Only these are reported, as reading every setting cost too much: the three
-`default_transaction_*`, `search_path`, `TimeZone`, `DateStyle`,
-`IntervalStyle`, `client_encoding`, `bytea_output`, `statement_timeout`,
-`lock_timeout`, `transaction_timeout`, `idle_in_transaction_session_timeout`,
-`synchronous_commit` and `work_mem`. Others are reset without a word.
-
-Set what you need inside each transaction instead: `SET TRANSACTION ISOLATION
-LEVEL SERIALIZABLE` as its first statement, and `SET LOCAL` for the rest.
-`setReadOnly(true)` works with autocommit off.
+**How it is done.** Each login gets a name that the library carries into every
+checkout (it is part of the session's service name, which the proxy hides from
+the library's per-user session limit). The checkout finds the session's
+settings by it. The settings are set by `set_config(..., false)` right after
+the guard is entered, so a bad `statement_timeout` cannot stop the guard; the
+values of the watched settings are read in the same message. When the
+transaction ends they are read again, in the message that leaves the guard, and
+the applied ones are put back (`RESET`) before it, so that a read-only default
+cannot make leaving fail. What differs from the start is what the client changed.
 
 **What is still shared:** the wire protocol's prepared statements stay on the
 server connection, and another client can read their SQL text in
@@ -560,21 +655,112 @@ literals in statement text; send them as parameters. Anything else a client can
 do with the proxy's database role, it can also do: the tenant name is not an
 access boundary.
 
-The clean-up is one more round trip per transaction; see [Cost](#cost).
+The clean-up and the settings add no round trip to the three the proxy
+already made at the end of a transaction and the two at its start; see
+[Cost](#cost).
+
+## Choosing `-begin-wait`
+`-begin-wait` is the longest a client waits for a transaction to start while the
+pin store or a cluster fails. Within it the client sees a slow transaction;
+after it the client's session ends (or, with the [patch](patches/pg-proxy-retryable-begin.patch),
+the transaction gets a retryable error).
+1. Find the longest failover you expect (store primary dies, standby promoted,
+   DSN follows) and set `-begin-wait` above it. 5s covers about 3s in the tests.
+2. Keep it below what your application counts as a hung query, and below
+   `-lease-ttl` (10s): once the lease has run out the runner can condemn the
+   proxy, and then every session ends whatever the setting. (A 12s hang with no
+   runner running did not condemn it in the test.)
+3. Rehearse it and read the result off the proxy's log and metrics
+   (`walpin_proxy_begin_wait_max_seconds`): [runbook](runbook-failover.md). Or
+   measure on your setup: `dev/run.sh env WALPIN_OUTAGE=1 WALPIN_OUTAGE_LENS=2s,6s
+   WALPIN_OUTAGE_WAITS=0s,8s WALPIN_RUN=TestStoreOutage test/proxy/run.sh`
+   prints sessions lost per outage length and wait (see
+   [Limits](#limits) for what it showed).
+4. Outages that outlast the wait but not the lease are the only case where the
+   patch helps. If your clients reconnect cleanly, do not carry it.
+
+## Updating the library
+Run `dev/check-pgproxy.sh` now and then (`dev/test-all.sh` does) (it asks the upstream
+repository, read-only, and always exits 0; set `PGPROXY_REMOTE` to use a mirror). To upgrade: `go get
+github.com/DataDog/pg-proxy@<version>`, diff `pkg/session` and `pkg/link` against
+the old version (walpin relies on `Acquire`, `Link.Conn()`, `Idle()`,
+`ForceClose()` and on how a failed `Acquire` closes the session), run the proxy
+suite, `test/drivers/run.sh` and the chaos suite, check that
+[the patch](patches/pg-proxy-retryable-begin.patch) still applies, and update
+`NOTICE`. v0.1.0 left `pkg/session` as it was and changed `pkg/link` and the pool
+health code; the suites passed on it.
 
 ## Limits
-Early software. Do not put it in front of production data yet.
+Early software, not yet for production use: see [limits](limits.md) and
+[production readiness](production-readiness.md) before it meets real data.
 - Logins are SCRAM-SHA-256 only, from a file read at start and on `SIGHUP`. No
   client certificates, no LDAP or `auth_query`.
-- Every user may reach every tenant.
+- A user may reach every tenant unless the auth file [limits it](#limiting-a-user-to-some-tenants); the limit is on the name used at login, not on rows.
 - **Read detection needs PostgreSQL 18** (per-backend WAL counters). On an older
   server every transaction counts as a write: safe, but pins last longer.
 - **Reads still cost the pin store two writes.** The in-flight record is made
   before the proxy knows whether the transaction will write. Telling reads apart
   shortens pins; it does not reduce store traffic.
-- **A refused `Begin` ends the session.** The library closes the client
-  connection when a connection cannot be acquired, for example while a tenant is
-  draining.
+- **A transaction that cannot start ends the client's session.** The library
+  closes the connection (FATAL 08006) when a backend connection cannot be
+  acquired, at `session.go` `handleOneMessage`, and nothing the proxy returns
+  from `Acquire` changes that. What walpin does about it:
+  - **A drain does not do this.** `Begin` in the pin store waits for the drain
+    to end (bounded by the drain's lease, `-drain-timeout`), so clients see a
+    slower transaction, not an error. The busy-tenant chaos test counts client
+    errors during drains and requires 0.
+  - **Short failures are retried.** A pin store that fails over or stalls, or a
+    cluster that cannot hand out a connection for a moment, is retried with
+    backoff for `-begin-wait` (5s by default) before the session ends. The
+    client sees a slow transaction. Longer failures still end the session, and
+    `walpin_proxy_begin_errors_total` counts them; retries are counted by
+    `walpin_proxy_begin_retries_total`. Not retried: a fenced proxy, a stale
+    pin store, a guard refusal. Tested in `test/proxy/beginwait_test.go`.
+  - **Measured with a real PostgreSQL store** (`TestStoreOutage`, 0.36.1; one
+    machine, 4 clients writing in a loop, the store's database refusing
+    connections for the outage and then accepting them again, as when a primary
+    fails until a standby is promoted; the proxy was not restarted). Sessions
+    lost / transactions failed with SQLSTATE 40001 (patched library only), and
+    the slowest transaction:
+
+    | Outage | `-begin-wait` 0 | 5s (default) | 15s |
+    |---|---|---|---|
+    | 1s | 149 lost; patched: 121 x 40001 | none, slowest 1.2s | none, slowest 1.2s |
+    | 3s | 451 lost; patched: 402 x 40001 | none, slowest 3.2s | none, slowest 3.6s |
+    | 8s | 891 lost; patched: 892 x 40001 | **4 lost**; patched: 4 x 40001; slowest 5.0s | none, slowest 8.4s |
+
+    (A "lost" session is counted each time the test's client had to reconnect,
+    so with no wait the counts show how fast clients fail, not how many
+    clients there are.) So the default 5s covers outages up to about 3s with no
+    client noticing them, and a transaction waits as long as the outage lasts.
+    For 8s, only the transactions that began in the first 3s ran out of wait.
+    Set `-begin-wait` above the longest failover you expect, and keep it below
+    what your application treats as a hung query. With the patch, no session is
+    lost at any setting, and an outage longer than the wait costs the client a
+    retryable error instead of a reconnect.
+  - **A store that hangs instead of refusing** (the same test, through a
+    forwarder that stops passing bytes without closing anything; `WALPIN_OUTAGE_MODE=hang`).
+    A hang shorter than `-store-timeout` (5s) is absorbed by that timeout alone: the
+    transaction is slow (1s and 3s hangs: slowest 1.0s and 3.0s) and nothing fails
+    or is retried, whatever `-begin-wait` is. A longer hang fails the attempt
+    after 5s, and then `-begin-wait` decides: with 5s or less the session ends
+    (8s hang: 3 lost; 12s: 6 to 7 lost), with 15s it does not (8s hang: slowest
+    8.1s; 12s: slowest 12.1s, no error). So for a store that hangs, `-begin-wait`
+    must be **larger than `-store-timeout`**, as well as the failover.
+  - Not measured: a real standby promotion, and a store gone for longer than the
+    lease (10s) while the runner is running, which condemns the proxy.
+  - **A retryable error instead of closing needs a patch to the library**,
+    [`docs/patches/pg-proxy-retryable-begin.patch`](patches/pg-proxy-retryable-begin.patch)
+    (about 25 lines in `pkg/session/session.go`): an `Acquire` that returns the
+    new `session.RejectError` gets an ordinary `ERROR` (walpin uses SQLSTATE
+    `40001`) and the session carries on, as it does when the library sheds load.
+    It is **not applied** here, because it means carrying a copy of the whole
+    library (`replace github.com/DataDog/pg-proxy => ./third_party/pg-proxy`)
+    and merging it at every update of the pin. Build with `-tags
+    pgproxy_reject` against the patched copy to turn it on; the test then
+    expects the session to survive. Worth it if your clients cannot reconnect
+    cleanly or your store failovers outlast `-begin-wait`; otherwise raise
+    `-begin-wait`.
 - With SQLite, one host: the file is local to it. Several hosts need the
   [PostgreSQL store](pin-store.md).
 - No read replicas, no dynamic routing.

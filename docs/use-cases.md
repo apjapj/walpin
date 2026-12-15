@@ -1,6 +1,6 @@
 # Use cases
 
-The [proxy](proxy.md) works, but walpin is early software: not for production.
+The [proxy](proxy.md) works, but walpin is early software, not yet for production use ([limits](limits.md)).
 Each case says what the tests show today.
 
 ## Problems walpin is meant to solve

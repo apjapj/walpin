@@ -19,6 +19,17 @@ type Positions interface {
 	Confirmed(ctx context.Context, owner pin.Cluster) (pin.LSN, error)
 }
 
+// Slot is the state of one replication slot.
+type Slot struct {
+	Retained     uint64 // bytes of WAL it keeps the server from removing
+	Active, Lost bool
+}
+
+// Slots reads each owner's replication slot.
+type Slots interface {
+	Slot(ctx context.Context, owner pin.Cluster) (Slot, error)
+}
+
 // StoreRecords reads what each cluster has recorded about the pin store.
 type StoreRecords interface {
 	StoreRecord(ctx context.Context, cluster pin.Cluster, timeline int32) (pin.StoreRecord, error)
@@ -196,6 +207,9 @@ func (s Source) WriteMetrics(ctx context.Context, w io.Writer) error {
 			fmt.Fprintf(w, "walpin_slot_readable{owner=%q} %d\n", c, v)
 		}
 	}
+	if slots, ok := s.Positions.(Slots); ok {
+		writeSlots(ctx, w, slots)
+	}
 	var live, expired, condemned int
 	for _, h := range snap.Holders {
 		switch {
@@ -242,6 +256,37 @@ func (s Source) WriteMetrics(ctx context.Context, w io.Writer) error {
 		s.Extra(w)
 	}
 	return nil
+}
+
+// writeSlots leaves out a slot that cannot be read: a missing series is not a
+// backlog of zero. A lost slot has no retained bytes, for the same reason.
+func writeSlots(ctx context.Context, w io.Writer, s Slots) {
+	var retained, active, lost []string
+	flag := map[bool]int{true: 1}
+	for _, c := range []pin.Cluster{pin.Blue, pin.Green} {
+		v, err := s.Slot(ctx, c)
+		if err != nil {
+			continue
+		}
+		if !v.Lost {
+			retained = append(retained, fmt.Sprintf("walpin_slot_retained_bytes{owner=%q} %d", c, v.Retained))
+		}
+		active = append(active, fmt.Sprintf("walpin_slot_active{owner=%q} %d", c, flag[v.Active]))
+		lost = append(lost, fmt.Sprintf("walpin_slot_lost{owner=%q} %d", c, flag[v.Lost]))
+	}
+	for _, m := range []struct {
+		name, help string
+		lines      []string
+	}{
+		{"walpin_slot_retained_bytes", "WAL the owner's replication slot keeps the server from removing.", retained},
+		{"walpin_slot_active", "Whether the other cluster is connected to the owner's slot.", active},
+		{"walpin_slot_lost", "Whether the server has removed WAL the owner's slot needed: it cannot be used again.", lost},
+	} {
+		fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s gauge\n", m.name, m.help, m.name)
+		for _, l := range m.lines {
+			fmt.Fprintln(w, l)
+		}
+	}
 }
 
 func sortedClusters[V any](m map[pin.Cluster]V) []pin.Cluster {

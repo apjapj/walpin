@@ -1,0 +1,39 @@
+# Forgejo CI. Forgejo reads this directory before .github/workflows, so the
+# GitHub workflow (which needs Docker and is skipped on other forges) is not used
+# here.
+#
+# What runs: formatting, go vet with every build tag, and the Go tests that need
+# no database. What does not: the suites that need two PostgreSQL clusters
+# (test/proxy, test/chaos, test/drivers, test/demo, test/runner), because this
+# forge's runner (label ubuntu-latest, docker_host "-") has no Docker socket for
+# a job to start containers with. Run those with dev/test-all.sh before a release;
+# they are not covered by this job.
+name: test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: vet and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l *.go cmd internal test)"
+      - name: go vet, with every build tag
+        run: |
+          go vet ./...
+          go vet -tags demo ./...
+          go vet -tags runner ./...
+          go vet -tags proxy ./...
+      - name: Tests that need no database
+        run: go test -count=1 ./...

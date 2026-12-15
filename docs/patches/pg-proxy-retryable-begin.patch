@@ -1,0 +1,63 @@
+--- a/pkg/session/session.go	2026-12-12 15:16:31.927256013 +0000
++++ b/pkg/session/session.go	2026-12-12 15:16:39.211964813 +0000
+@@ -460,6 +460,18 @@
+ 
+ type clientDisconnectedError = ClientDisconnectedError
+ 
++// RejectError, returned by a Backend's Acquire, makes the session answer the
++// client's message with an error and carry on, instead of closing. The client
++// may retry on the same connection.
++type RejectError struct {
++	Code    string // SQLSTATE
++	Message string
++	Cause   error
++}
++
++func (e *RejectError) Error() string { return e.Message }
++func (e *RejectError) Unwrap() error { return e.Cause }
++
+ // SessionObservabilityValues is a struct that holds session values helpful for o11y
+ type SessionObservabilityValues struct {
+ 	traceState          *query.TraceState
+@@ -741,6 +753,10 @@
+ 	s.recordMessageStarted(message)
+ 
+ 	handleErr := s.handleClientMessage(msg)
++	var rejected *RejectError
++	if errors.As(handleErr, &rejected) && !s.clientDisconnected.Load() {
++		return handleErr // answered by receiveAndHandleMessage; the session goes on
++	}
+ 	if handleErr != nil {
+ 		// Safety net: if the client monitor detected a disconnect and the error
+ 		// wasn't already classified (e.g. from Flush rather than Receive), wrap
+@@ -829,10 +845,17 @@
+ func (s *Session) rejectWithLoadShedding(msg pgproto3.FrontendMessage) error {
+ 	pgproxy.Logger().Debug("query rejected by load shedding", "session_id", s.pid)
+ 	s.recordLoadSheddingRejected()
++	return s.rejectWith(msg, pgerrcode.InsufficientResources,
++		"This pg-proxy instance is experiencing high load and has rejected to serve the query as a protection. Please retry.")
++}
++
++// rejectWith answers msg with an error and, for the extended protocol,
++// discards what follows until Sync.
++func (s *Session) rejectWith(msg pgproto3.FrontendMessage, code, message string) error {
+ 	s.clientConn.Send(&pgproto3.ErrorResponse{
+ 		Severity: "ERROR",
+-		Code:     pgerrcode.InsufficientResources,
+-		Message:  "This pg-proxy instance is experiencing high load and has rejected to serve the query as a protection. Please retry.",
++		Code:     code,
++		Message:  message,
+ 	})
+ 	if isExtendedQueryMessage(msg) {
+ 		s.setDiscardUntilSync(true)
+@@ -927,6 +950,10 @@
+ 	if lsErr != nil {
+ 		return s.rejectWithLoadShedding(msg)
+ 	}
++	var rejected *RejectError
++	if errors.As(fnErr, &rejected) && !s.clientDisconnected.Load() {
++		return s.rejectWith(msg, rejected.Code, rejected.Message)
++	}
+ 	return fnErr
+ }
+ 

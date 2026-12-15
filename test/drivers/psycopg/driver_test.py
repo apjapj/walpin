@@ -113,6 +113,28 @@ def pipeline():
         expect([x.fetchone()[0] for x in cursors], list(range(20)))
 
 
+def applied_settings():
+    # Login settings reach every transaction; so does a later change.
+    with psycopg.connect(DSN + " options='-c search_path=pg_catalog -c statement_timeout=1234'", autocommit=True) as c:
+        for _ in range(3):
+            with c.transaction():
+                expect(c.execute("SHOW search_path").fetchone()[0], "pg_catalog")
+                expect(c.execute("SHOW statement_timeout").fetchone()[0], "1234ms")
+    with psycopg.connect(DSN, autocommit=True) as c:
+        c.execute("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        for _ in range(3):
+            with c.transaction():
+                expect(c.execute("SHOW transaction_isolation").fetchone()[0], "serializable")
+    with psycopg.connect(DSN + " options='-c search_path=pg_catalog -c default_transaction_isolation=serializable'") as c:
+        expect(c.execute("SHOW search_path").fetchone()[0], "pg_catalog")
+        expect(c.execute("SHOW transaction_isolation").fetchone()[0], "serializable")
+        c.commit()
+    with psycopg.connect(DSN, autocommit=True) as c:
+        c.isolation_level = psycopg.IsolationLevel.SERIALIZABLE
+        with c.transaction():
+            expect(c.execute("SHOW transaction_isolation").fetchone()[0], "serializable")
+
+
 def eight_connections():
     errors = []
 
@@ -142,6 +164,7 @@ check("error in a transaction, then the connection is reused", error_then_reuse)
 check("COPY in and out", copy_in_and_out)
 check("cancel, then the connection works", cancel)
 check("pipeline mode", pipeline)
+check("settings apply inside transactions", applied_settings)
 check("eight connections, each reading its own writes", eight_connections)
 print("all checks passed" if failed == 0 else f"{failed} checks failed")
 sys.exit(1 if failed else 0)

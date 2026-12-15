@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"io"
 	"os"
 	"time"
 
@@ -11,6 +12,13 @@ import (
 	"github.com/apjapj/walpin/internal/pin/postgres"
 	"github.com/apjapj/walpin/internal/pin/sqlite"
 )
+
+// writeStoreMetrics adds the store's own call metrics, if it keeps any.
+func writeStoreMetrics(w io.Writer, s pinStore) {
+	if m, ok := s.(interface{ WriteMetrics(io.Writer) }); ok {
+		m.WriteMetrics(w)
+	}
+}
 
 type pinStore interface {
 	pin.Store

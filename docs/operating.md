@@ -20,8 +20,45 @@ FAIL. It checks:
   `from_green` on green; `-blue-slot` and `-green-slot` rename them) exists and
   is active.
 
+- **Published tables have a primary key or a replica identity** (FAIL for a
+  table without one, or with `REPLICA IDENTITY NOTHING`: updates and deletes
+  would fail).
+- **Large objects**: WARN if `pg_largeobject_metadata` has rows, and for each
+  `oid` column, as a hint that it may point to one.
+- **Sequences**: each cluster's start, increment, last value and maximum, then
+  a comparison by name. FAIL if the ranges overlap and numbers have already been
+  used inside the other's range; WARN if they overlap but nothing has collided
+  yet, if a side has used 80% or more of its range, if a sequence cycles or
+  exists on one side only. Sequences that step by the same N from different
+  offsets are accepted as interleaved.
+- **WAL held by replication slots**, every slot: WARN above `-wal-warn`
+  (default `1GiB`; `0` turns it off), FAIL above `-wal-fail` (default off) or if
+  the slot has lost WAL; WARN if the retained amount cannot be read.
+- **Connections from other roles** (`pg_stat_activity`, this database): WARN per
+  role that is not the proxy role, `-runner-role`, a role with `REPLICATION` or
+  one of `-allow-role a,b`. Those are writers that bypass the proxy. It needs a
+  role that can see them (superuser or `pg_read_all_stats`), and warns if not.
+  A moment-in-time view: a job that is not connected during the check is not
+  seen.
+
 It never changes anything. The connection error is not printed, since it can
 echo parts of a connection string.
+
+## Same schema on both? `walpin drift`
+```bash
+walpin drift -blue 'host=blue user=postgres' -green 'host=green user=postgres'
+walpin drift -json
+```
+DDL is not replicated. `drift` compares the two clusters' tables, columns (type,
+`NOT NULL`, default, identity, generated), indexes, constraints, sequences (type,
+increment, cycle) and enums (labels in order), and prints each difference. It
+exits 1 if there is any, 2 if it could not look. It only reads.
+
+Left out on purpose: the order of columns (replication matches by name), a
+sequence's start, range and position (they should differ, see `check`), views,
+functions, triggers, privileges and extensions. A tenant-level constraint that
+spans tenants is not looked for. Run it after every schema change and before
+every move.
 
 ## What is pinned? `walpin status`
 ```bash
@@ -65,6 +102,26 @@ Point a load balancer or a Kubernetes readiness probe at `/readyz`. During a
 shutdown the proxy keeps answering it until it exits. It does not check the
 clusters or the pin store. The runner's `/readyz` is always 200 while it runs.
 
+For a pin-store failover see the [failover runbook](runbook-failover.md).
+
+All `walpin_store_*` call metrics are each process's own. `/metrics` also reads
+the pin store, so it fails while the store cannot be read: alert on failed
+scrapes too.
+
+## Running it as a service
+A fenced proxy exits and must be started again. Samples that do that:
+[systemd units](../deploy/systemd) and a
+[Compose file](../deploy/walpin/compose.example.yaml). To send `SIGHUP`, use
+`systemctl reload walpin-proxy`, or in Compose
+`docker compose exec proxy sh -c 'kill -HUP 1'`. Do not use `docker kill -s HUP`
+or `docker compose kill -s HUP`: Docker then treats the container as stopped by
+hand and does not restart it. A starting proxy logs how
+long each step took:
+
+```
+walpin proxy: started in 240ms: pin store 31ms, clusters 52ms, role check 40ms, cluster pools 61ms, register 30ms, first heartbeat 21ms, listener 5ms
+```
+
 ## Metrics
 `walpin proxy` and `walpin run` take `-metrics-listen host:port` and serve
 Prometheus text at `/metrics`. There is no authentication, so bind it to loopback
@@ -82,11 +139,21 @@ or a private network. Metrics are aggregates; no tenant is named.
 | `walpin_holders{state}` | Proxies: live, expired (lease lapsed, not yet condemned), condemned |
 | `walpin_release_wait_bytes{owner}` | The runner only: WAL the slowest pin waits for |
 | `walpin_slot_readable{owner}` | The runner only: could the slot be read |
+| `walpin_slot_retained_bytes{owner}` | The runner only: WAL the owner's slot keeps its server from removing. Alert on growth: it can fill the disk. No series if the slot cannot be read |
+| `walpin_slot_active{owner}` | The runner only: 1 if the other cluster is connected to the slot |
+| `walpin_slot_lost{owner}` | The runner only: 1 if the server removed WAL the slot needed (`max_slot_wal_keep_size`). The slot cannot be used again, and has no retained bytes |
+| `walpin_store_call_wait_seconds`, `walpin_store_call_run_seconds` | PostgreSQL store only, histograms: how long this process's calls waited for a pooled connection, and then ran. Long runs point at the store or its disk; long waits at a full pool, often a result of them. The heartbeat is not counted |
+| `walpin_store_call_timeouts_total` | PostgreSQL store only: calls that ran out of time |
+| `walpin_store_connections{state}` | PostgreSQL store only: connections `in_use`, and `max` |
 | `walpin_proxy_transactions_total{cluster,kind}` | The proxy: read, write or unknown (counted as a write) |
-| `walpin_proxy_begin_errors_total` | The proxy: transactions refused |
+| `walpin_proxy_denied_logins_total` | The proxy: logins refused because the user may not use that [tenant](proxy.md#limiting-a-user-to-some-tenants) (only with `-auth-file`) |
+| `walpin_proxy_begin_errors_total` | The proxy: transactions that could not start, after `-begin-wait`; each ended a client session |
+| `walpin_proxy_begin_waited_total` | The proxy: transactions that started after at least one retry |
+| `walpin_proxy_begin_wait_max_seconds` | The proxy: the longest such wait since start (a gauge). Compare with `-begin-wait`; [runbook](runbook-failover.md) |
+| `walpin_proxy_begin_retries_total` | The proxy: attempts to start a transaction that failed and were retried; a rising count means the pin store or a cluster is struggling |
 | `walpin_proxy_pending_completions` | The proxy: ended transactions it is still trying to record |
-| `walpin_proxy_refused_logins_total` | The proxy: logins refused for [settings](proxy.md#settings-the-proxy-cannot-apply) it cannot apply |
-| `walpin_proxy_ignored_settings_total{when}` | The proxy: client settings that did not take effect, at `login` or in a `session` |
+| `walpin_proxy_refused_logins_total` | The proxy: logins refused for [settings](proxy.md#client-settings) it cannot apply |
+| `walpin_proxy_ignored_settings_total{when}` | The proxy: client settings that did not take effect, at `login` or in a `session` (not those [applied](proxy.md#client-settings)) |
 | `walpin_ramp_percent`, `walpin_ramp_overrides` | The proxy: current ramp, and tenants fixed by the ramp file |
 | `walpin_runner_drains_total{outcome}` | The runner: drains started, done and failed |
 
@@ -95,8 +162,10 @@ growing for a long time (replication is stuck, or a tenant never goes quiet),
 `walpin_holders{state="expired"}` or `"condemned"` above zero for more than a
 minute (a proxy died and the runner is not reaping), and
 `walpin_slot_readable == 0`, a `walpin_oldest_transaction_age_seconds` far above
-your longest expected transaction (a hung proxy, or a long transaction), and `walpin_store_accepted == 0` for more than a
-few seconds.
+your longest expected transaction (a hung proxy, or a long transaction), `walpin_store_accepted == 0` for more than a
+few seconds, `walpin_slot_lost == 1`, `walpin_slot_active == 0` or a growing
+`walpin_slot_retained_bytes`, and a rising
+`walpin_store_call_timeouts_total`.
 
 ## What the tests establish
 `dev/test-all.sh` runs everything. The [chaos tests](../test/chaos/README.md) run

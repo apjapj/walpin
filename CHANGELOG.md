@@ -1,5 +1,160 @@
 # Changelog
 
+## 0.38.0 - 2026-12-15
+### Fixed
+- PostgreSQL pin store: the heartbeat has its own connection. It shared the
+  pool with traffic, and under load a healthy proxy could miss its lease, be
+  fenced and shut down.
+
+### Changed
+- PostgreSQL pin store: finishing a read is one statement instead of a
+  transaction, so it holds a pooled connection for one round trip.
+
+### Added
+- `walpin proxy` rereads `-tenants-file` on SIGHUP, together with `-auth-file`.
+  Open connections stay. A bad or empty file, or a user limited to a tenant that
+  is not listed, changes nothing.
+- Metrics: how long pin store calls waited and ran, their timeouts and the pool
+  in use (PostgreSQL store); what each replication slot holds back, whether it
+  is connected and whether it is lost (runner).
+- The proxy logs how long each step of starting took.
+- Sample systemd units (`deploy/systemd`) and a Compose file
+  (`deploy/walpin/compose.example.yaml`) that restart a fenced proxy.
+- PostgreSQL pin store: a timed-out call says how long it waited for a
+  connection and how long it ran, and calls over 1 s are summarised in the log.
+- `walpin proxy -max-client-conns` (default 1000) and `-max-pending-logins`
+  (default 100): the client connection caps, fixed until now.
+- `walpin proxy -tenants-file` (or `WALPIN_TENANTS_FILE`): tenant names from a
+  file, for lists longer than the 128 KiB Linux allows one argument.
+- Planned tests T3.3 (runner stopped, killed mid-drain, run twice) and T3.9
+  (proxy killed 100 times) passed; their harness is kept outside walpin.
+- T5.1: 1,000 and 10,000 tenants on the SQLite and PostgreSQL
+  stores, no error or stale read; results in `docs/test-plan.md`.
+- `test/drivers/run.sh` also runs `database/sql` with pgx's stdlib driver and
+  asyncpg 0.30.0 (T1.2).
+### Documentation
+- README: "Going back" says that tenants can be moved back (rollback, and a
+  downgrade such as 19 to 18), and what to keep compatible while that is still
+  possible. PostgreSQL 19.0 is listed as tested. "Not for production" now reads
+  "not yet for production use" and points to the limits.
+
+## 0.37.1 - 2026-12-12
+### Added
+- `.forgejo/workflows/test.yml`: on Forgejo, gofmt, `go vet` with every build
+  tag and the Go tests that need no database. The GitHub workflow is skipped on
+  other forges, so Forgejo never ran any test. The suites that need two
+  PostgreSQL clusters still run only with `dev/test-all.sh`: the Forgejo runner
+  has no Docker socket for jobs.
+
+## 0.37.0 - 2026-12-12
+### Added
+- **The proxy reports how long transactions wait for a failing pin store or
+  cluster.** `walpin_proxy_begin_waited_total` and
+  `walpin_proxy_begin_wait_max_seconds`; a log line each time a wait is the
+  longest so far, and one (at most per second) when the proxy gives up after
+  `-begin-wait`. Read a failover's length off the proxy.
+- `docs/runbook-failover.md`: step-by-step runbook to measure a failover, choose
+  `-begin-wait`, rehearse under load, read the result and set alerts.
+- `TestStoreOutage` also runs against a store that hangs instead of refusing
+  (`WALPIN_OUTAGE_MODE=hang`). A hang shorter than `-store-timeout` is just a
+  slow transaction; a longer one needs `-begin-wait` above `-store-timeout` and
+  the failover. The test checks the proxy's reported wait against the outage.
+
+## 0.36.1 - 2026-12-12
+### Added
+- `TestStoreOutage` (`WALPIN_OUTAGE=1`, `test/proxy/run.sh`): clients run while
+  the PostgreSQL pin store refuses connections for 1, 3 and 8 s, for
+  `-begin-wait` 0, 5s and 15s, with the stock and the patched library. Results
+  in `docs/proxy.md`: the default 5s hides outages up to about 3 s; the patch
+  applies cleanly to v0.1.0 and keeps every session. `test/proxy/run.sh` passes
+  `WALPIN_TAGS` to the build of the binary too. `WALPIN_OUTAGE_LENS` and
+  `WALPIN_OUTAGE_WAITS` choose what it measures.
+- Docs: "Choosing `-begin-wait`" in `docs/proxy.md`, and a pointer in the README.
+
+## 0.36.0 - 2026-12-12
+### Changed
+- Built on pg-proxy v0.1.0 (was commit da45754 of 2026-12-04). `pkg/session` is
+  unchanged, so the optional retryable-Begin patch still applies.
+
+### Added
+- `dev/check-pgproxy.sh`: says whether the Forgejo mirror has a newer pg-proxy
+  than the one in `go.mod`; `dev/test-all.sh` runs it first. `docs/proxy.md` has
+  the steps to update.
+
+## 0.35.0 - 2026-12-12
+### Added
+- **A user can be limited to listed tenants.** In the auth file a line
+  `;walpin: "report" tenants=acme,globex` (a comment to PgBouncer and to
+  earlier versions) limits that user. Another tenant name is refused at login,
+  after the password is checked, with SQLSTATE 28000 naming user and tenant;
+  `walpin_proxy_denied_logins_total` counts them. Unknown users or tenants in a
+  directive make the file invalid (the proxy does not start, or keeps its old
+  users on `SIGHUP`). Users without a line may use every tenant, as before.
+  It checks the name given at login and does not isolate rows.
+- Tests: `TestTenantAllowlist` (`test/proxy/auth_test.go`) and parser tests.
+
+## 0.34.0 - 2026-12-12
+### Added
+- **`-begin-wait` (default 5s)**: a transaction that cannot start because the
+  pin store or a cluster fails for a moment is retried with backoff before the
+  client's session ends (the library closes the session on any failed
+  `Acquire`). `walpin_proxy_begin_retries_total` counts retries.
+- An optional patch for the library, `docs/patches/pg-proxy-retryable-begin.patch`,
+  and the build tag `pgproxy_reject`, which make a transaction that still
+  cannot start an ordinary SQLSTATE 40001 error with the session kept. Not
+  applied by default; it needs a copy of the library.
+- Test: `test/proxy/beginwait_test.go` (also run against the patched library:
+  `GOFLAGS=-modfile=... WALPIN_TAGS=pgproxy_reject`, see `test/proxy/run.sh`);
+  the busy-tenant drain test passed with 0 client errors.
+
+### Documentation
+- Drains hold new transactions (the store's `Begin` waits); they never refused
+  them. The limits said so wrongly and now say what happens.
+
+## 0.33.0 - 2026-12-12
+### Added
+- **Client settings are applied.** `search_path` (pgJDBC `currentSchema=`),
+  `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout`,
+  `default_transaction_isolation`, `default_transaction_read_only`,
+  `default_transaction_deferrable` and `application_name`, sent at login
+  (startup parameter or `options=-c ...`) or changed later (`SET`,
+  `setTransactionIsolation`, `setSchema`), are kept per client session and set
+  on the connection at the start of each transaction, in the message that
+  already enters the guard. Before, the first were refused and the second were
+  reset, so a client asking for SERIALIZABLE ran at the server's default. A
+  later change takes effect from the next transaction. No extra round trip.
+- Tests: `TestClientSettingsApplied` and driver checks for pgJDBC, psycopg,
+  node-postgres and lib/pq that SERIALIZABLE, a custom schema and timeouts are
+  in force inside transactions; `WALPIN_RUN` selects tests in
+  `test/proxy/run.sh`.
+
+### Changed
+- Other login settings (`work_mem`, other `options=-c ...`) are still refused
+  with 0A000 (or warned about with `-allow-ignored-settings`). The proxy's
+  per-user session limit is unchanged, though each session now has a name of its
+  own inside the library.
+
+## 0.32.0 - 2026-12-12
+### Added
+- **`walpin check` covers what logical replication does not carry** (read-only):
+  published tables without a primary key or usable replica identity (FAIL);
+  large objects and `oid` columns (WARN); each cluster's sequence ranges and
+  their overlap or near collision (FAIL/WARN); WAL held by every replication
+  slot with `-wal-warn` (default 1GiB) and `-wal-fail`, and a note when it
+  cannot be read; connections from roles other than the proxy, runner and
+  replication roles, with `-runner-role` and `-allow-role` (WARN, writers that
+  bypass the proxy).
+- **`walpin drift`**: compares tables, columns, indexes, constraints, sequences
+  and enums of the two clusters; exit 1 on drift, `-json` optional. Read-only.
+- Tests: `internal/check/live_test.go`, `internal/drift/drift_test.go` (against
+  the dev clusters) and `test/integration/preflight.sh` (through the binary).
+
+### Documentation
+- New: `docs/limits.md` (what is supported, tested and not, and what stays with
+  the user), `docs/production-readiness.md` (checklist) and `docs/test-plan.md`
+  (staged tests to close the gaps). README says plainly that there is no known
+  production deployment.
+
 ## 0.31.1 - 2026-12-11
 ### Fixed
 - **The SQLite pin store no longer starves the runner and heartbeat.** SQLite

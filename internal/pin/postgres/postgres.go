@@ -91,11 +91,16 @@ CREATE TABLE walpin_store.holders (
 // Store is a PostgreSQL-backed pin.Store. Times come from the caller's clock,
 // so hosts sharing a store need synchronised clocks.
 type Store struct {
-	pool    *pgxpool.Pool
+	pool *pgxpool.Pool
+	// beat is Heartbeat's own connection. Waiting behind a busy pool, a healthy
+	// proxy let its lease lapse and was fenced.
+	beat    *pgxpool.Pool
 	holder  pin.HolderID
 	minHold time.Duration
 	now     func() time.Time
 	timeout time.Duration
+	slow    slowCalls
+	calls   callStats
 }
 
 var (
@@ -104,7 +109,9 @@ var (
 	_ pin.Epochal   = (*Store)(nil)
 )
 
-func connect(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+// connect makes a pool. Connections are made when first used. opts change the
+// configuration last.
+func connect(ctx context.Context, dsn string, opts ...func(*pgxpool.Config)) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		// The parser's error can repeat the string, password included.
@@ -118,6 +125,9 @@ func connect(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	// Single-statement writes run in their own transaction; make it the same
 	// isolation level as the others whatever the server's default.
 	cfg.ConnConfig.RuntimeParams["default_transaction_isolation"] = "read committed"
+	for _, o := range opts {
+		o(cfg)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("pin store: %w", err)
@@ -185,6 +195,11 @@ func Open(ctx context.Context, dsn string, minHold time.Duration, now func() tim
 		s.now = time.Now
 	}
 	s.pool = pool
+	s.beat, err = connect(ctx, dsn, func(c *pgxpool.Config) { c.MaxConns, c.MinConns = 1, 0 })
+	if err != nil {
+		pool.Close()
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -193,6 +208,7 @@ func Open(ctx context.Context, dsn string, minHold time.Duration, now func() tim
 func (s *Store) Close() error {
 	closed := make(chan struct{})
 	go func() {
+		s.beat.Close()
 		s.pool.Close()
 		close(closed)
 	}()
@@ -206,30 +222,30 @@ func (s *Store) Close() error {
 // write runs f in a transaction, again if the server chose it as a deadlock
 // victim. Any other error is returned: after a failed commit the outcome may be
 // unknown, and repeating it could record a transaction twice.
-func (s *Store) write(ctx context.Context, f func(pgx.Tx) error) (err error) {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
-	for range maxAttempts {
-		err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, f)
-		if !victim(err) {
-			break
+func (s *Store) write(ctx context.Context, f func(pgx.Tx) error) error {
+	return s.timed(ctx, func(ctx context.Context, q *pgxpool.Conn) (err error) {
+		for range maxAttempts {
+			err = pgx.BeginTxFunc(ctx, q, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, f)
+			if !victim(err) {
+				break
+			}
 		}
-	}
-	return wrap(err)
+		return err
+	})
 }
 
 // statement runs f, which sends one statement, as its own transaction: one
 // round trip instead of four or more. Retried like write.
-func (s *Store) statement(ctx context.Context, f func(context.Context, *pgxpool.Pool) error) (err error) {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
-	for range maxAttempts {
-		err = f(ctx, s.pool)
-		if !victim(err) {
-			break
+func (s *Store) statement(ctx context.Context, f func(context.Context, *pgxpool.Conn) error) error {
+	return s.timed(ctx, func(ctx context.Context, q *pgxpool.Conn) (err error) {
+		for range maxAttempts {
+			err = f(ctx, q)
+			if !victim(err) {
+				break
+			}
 		}
-	}
-	return wrap(err)
+		return err
+	})
 }
 
 // victim says the server rolled the transaction back to break a deadlock or a
@@ -311,7 +327,7 @@ func (s *Store) BeginEpoch(ctx context.Context, tenant string, preferred pin.Clu
 		var drain, until int64
 		var tok *int64
 		now := s.now().UnixNano()
-		err := s.statement(ctx, func(ctx context.Context, q *pgxpool.Pool) error {
+		err := s.statement(ctx, func(ctx context.Context, q *pgxpool.Conn) error {
 			err := q.QueryRow(ctx, beginEpoch, tenant, string(preferred), string(s.holder), now).
 				Scan(&condemned, &found, &owner, &drain, &until, &tok, &epoch.System, &epoch.Timeline)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -364,8 +380,8 @@ func (s *Store) BeginEpoch(ctx context.Context, tenant string, preferred pin.Clu
 
 // deleteTxn matches the holder too: after a failover another proxy's record on
 // the new server can have the same number.
-func deleteTxn(ctx context.Context, tx pgx.Tx, holder pin.HolderID, tenant string, t pin.Token) error {
-	tag, err := tx.Exec(ctx, "DELETE FROM walpin_store.txns WHERE id = $1 AND tenant = $2 AND holder = $3", int64(t), tenant, string(holder))
+func deleteTxn(ctx context.Context, q *pgxpool.Conn, holder pin.HolderID, tenant string, t pin.Token) error {
+	tag, err := q.Exec(ctx, "DELETE FROM walpin_store.txns WHERE id = $1 AND tenant = $2 AND holder = $3", int64(t), tenant, string(holder))
 	if err != nil {
 		return err
 	}
@@ -390,7 +406,7 @@ func (s *Store) Complete(ctx context.Context, tenant string, t pin.Token, lsn pi
 	if err != nil {
 		return err
 	}
-	return s.statement(ctx, func(ctx context.Context, q *pgxpool.Pool) error {
+	return s.statement(ctx, func(ctx context.Context, q *pgxpool.Conn) error {
 		var deleted bool
 		if err := q.QueryRow(ctx, complete, int64(t), tenant, string(s.holder), v, s.now().UnixNano()).Scan(&deleted); err != nil {
 			return err
@@ -415,7 +431,9 @@ SELECT EXISTS (SELECT 1 FROM d)`
 
 // CompleteRead implements pin.Store.
 func (s *Store) CompleteRead(ctx context.Context, tenant string, t pin.Token) error {
-	return s.write(ctx, func(tx pgx.Tx) error { return deleteTxn(ctx, tx, s.holder, tenant, t) })
+	return s.statement(ctx, func(ctx context.Context, q *pgxpool.Conn) error {
+		return deleteTxn(ctx, q, s.holder, tenant, t)
+	})
 }
 
 func (s *Store) exec(ctx context.Context, query string, args ...any) (n int64, err error) {
@@ -531,13 +549,15 @@ func (s *Store) Holder() pin.HolderID { return s.holder }
 
 // Heartbeat implements pin.Store.
 func (s *Store) Heartbeat(ctx context.Context, ttl time.Duration) error {
-	n, err := s.exec(ctx, "INSERT INTO walpin_store.holders AS h (id, until) VALUES ($1, $2)"+
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	tag, err := s.beat.Exec(ctx, "INSERT INTO walpin_store.holders AS h (id, until) VALUES ($1, $2)"+
 		" ON CONFLICT (id) DO UPDATE SET until = excluded.until WHERE NOT h.condemned",
 		string(s.holder), s.now().Add(ttl).UnixNano())
-	if err == nil && n == 0 {
+	if err == nil && tag.RowsAffected() == 0 {
 		return pin.ErrFenced
 	}
-	return err
+	return wrap(err)
 }
 
 // Condemn implements pin.Store.

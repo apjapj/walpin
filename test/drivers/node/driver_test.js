@@ -76,6 +76,29 @@ async function moving(named) {
     await c.query('ROLLBACK');
     expect((await c.query('SELECT 1 AS x')).rows[0].x, 1);
   }));
+  await check('login settings and later changes apply inside transactions', async () => {
+    const c = new Client({ ...cfg, options: '-c search_path=pg_catalog -c default_transaction_isolation=serializable', statement_timeout: 1234 });
+    await c.connect();
+    try {
+      for (let i = 0; i < 3; i++) {
+        await c.query('BEGIN');
+        expect((await c.query('SHOW transaction_isolation')).rows[0].transaction_isolation, 'serializable');
+        expect((await c.query('SHOW search_path')).rows[0].search_path, 'pg_catalog');
+        expect((await c.query('SHOW statement_timeout')).rows[0].statement_timeout, '1234ms');
+        await c.query('COMMIT');
+      }
+    } finally { await c.end(); }
+    const d = new Client(cfg);
+    await d.connect();
+    try {
+      await d.query('SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE');
+      await d.query("SET search_path = 'pg_catalog'");
+      await d.query('BEGIN');
+      expect((await d.query('SHOW transaction_isolation')).rows[0].transaction_isolation, 'serializable');
+      expect((await d.query('SHOW search_path')).rows[0].search_path, 'pg_catalog');
+      await d.query('COMMIT');
+    } finally { await d.end(); }
+  });
   await check('eight connections at once, each reading its own writes', async () => {
     const pool = new Pool({ ...cfg, max: 8 });
     try {

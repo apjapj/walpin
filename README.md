@@ -6,7 +6,7 @@ LSN-released database pins for gradual PostgreSQL migrations and blue/green spli
 
 <img src="docs/animation/walpin.gif" alt="An animation: walpin sits between an app and two databases, moves tenants from blue to green a few at a time, pins a tenant to blue after a write, and lifts the pin once green has caught up" width="720">
 
-**Version 0.31.1. Working proxy with the dead-proxy guard, SCRAM login and TLS. Early: not for production.**
+**Version 0.38.0. Working proxy with the dead-proxy guard, SCRAM login and TLS. Early software, not yet for production use: see the [limits](docs/limits.md).**
 
 ## The problem
 With two writable clusters replicating to each other, moving a tenant before its
@@ -32,6 +32,34 @@ A drain briefly holds their new transactions so they can move, and gives
 up after a timeout. `walpin run -drain-after 30s` drains busy tenants
 automatically ([runner](docs/runner.md)).
 
+## Going back
+A move is not one way. Set the ramp back to 0 (or give a tenant an override) and
+each tenant returns to the other cluster once that cluster has its writes: the
+same pin and release rules apply in both directions. Use it to roll back a bad
+upgrade, or to keep the old cluster as the way out while a new PostgreSQL major
+version proves itself. Tested under load with no stale read: ramp 0, 100, 0, and
+upgrades from PostgreSQL 16, 17, 18 and 19 and a **downgrade** (19 to 18); the
+[limits](docs/limits.md) list the pairs. See the [limits](docs/limits.md): replication
+carries data, not features that exist only in the newer version, so keep both
+clusters' schemas compatible while you may still go back.
+
+## Before you rely on it
+On one 24-core test host, 100,000 mostly idle tenants passed, and a multi-table
+application workload passed with up to 4,000 client connections
+([results](docs/test-plan.md#results)). That is generated load, not production.
+
+walpin has no known production deployment. [Limits](docs/limits.md) says what is
+supported, tested and not, and what stays your job (DDL, sequences, slot
+growth). [Production readiness](docs/production-readiness.md) lists what is
+missing, and the [test plan](docs/test-plan.md) how to close each gap.
+
+**Set `-begin-wait`.** When the pin store or a cluster fails for a moment (a
+failover), the proxy retries a transaction for `-begin-wait` (default 5s, enough
+for about 3s in the tests); past it the client's session ends. Set it above your
+longest failover and below `-lease-ttl`, and measure it on your setup: see
+[choosing `-begin-wait`](docs/proxy.md#choosing--begin-wait) and the
+[failover runbook](docs/runbook-failover.md).
+
 ## When to use something else
 walpin is not a sharding tool or a general pooler, and it does not support
 session state ([limits](docs/proxy.md#session-state-is-not-kept)). For
@@ -56,7 +84,9 @@ writes. The two have not been tested against each other.
 | Replication assumption test | Working |
 | Automatic draining of busy tenants (`walpin run -drain-after`) | Working |
 | Multi-host pin store (PostgreSQL) | New; run across hosts, one synchronous failover tested; out-of-date server refusal tried under load, on one host |
-| Preflight check, status command, Prometheus metrics | Working; see [operating](docs/operating.md) |
+| Preflight check (keys, large objects, sequences, slot WAL, bypassing writers), schema drift, status command, Prometheus metrics (including pin store timings and replication slot backlog) | Working; see [operating](docs/operating.md) |
+| Adding or removing tenants without a restart (`-tenants-file`, `SIGHUP`) | Working |
+| Sample systemd units and Compose file that restart a fenced proxy | Samples to adapt, not a full deployment |
 | Chaos tests: a full migration under load with stalls | Working |
 | Routing proxy (`walpin proxy`) | Pins, routes per transaction, guarded against dying, SCRAM login and TLS; see [proxy](docs/proxy.md) |
 
@@ -153,12 +183,16 @@ behind `walpin proxy`. See [PgBouncer](docs/pgbouncer.md).
 ## Documentation
 - [Design](docs/design.md)
 - [Use cases](docs/use-cases.md)
+- [Limits: what is and is not supported](docs/limits.md)
+- [Production readiness checklist](docs/production-readiness.md)
+- [Test plan](docs/test-plan.md)
 - [Examples](docs/examples.md)
 - [Demo](docs/demo.md)
 - [Pin stores](docs/pin-store.md)
 - [Reaper](docs/reaper.md)
 - [Runner](docs/runner.md)
 - [Proxy](docs/proxy.md)
+- [Failover runbook](docs/runbook-failover.md): choosing and rehearsing `-begin-wait`
 - [Operating: check, status, metrics](docs/operating.md)
 - [Development](docs/development.md)
 - [PgBouncer (optional)](docs/pgbouncer.md)

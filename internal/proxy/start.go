@@ -44,18 +44,30 @@ type Options struct {
 	// that connects as the proxy's own role is let in. A non-loopback address
 	// needs Users and TLS.
 	Listen string
-	// Users enables SCRAM-SHA-256 login. Every user may connect to every tenant.
+	// Users enables SCRAM-SHA-256 login. A user may connect to every tenant
+	// unless its Tenants say otherwise.
 	Users []User
 	// TLS, if set, makes TLS mandatory for clients.
 	TLS       *tls.Config
 	Tenants   []string
 	Preferred func(tenant string) pin.Cluster
 	Logf      func(format string, args ...any)
+	// MaxClientConns is the most client connections admitted at once; more are
+	// refused with SQLSTATE 53300. Default 1000.
+	MaxClientConns int32
+	// MaxPendingLogins bounds connections still negotiating TLS or logging in;
+	// more are closed at once. Default 100.
+	MaxPendingLogins int
 	// MaxConns per cluster. Default 20.
 	MaxConns int32
 	// AllowIgnoredSettings lets in a client whose login settings will not take
 	// effect, with a warning, instead of refusing it.
 	AllowIgnoredSettings bool
+	// BeginWait is how long a transaction that cannot start is retried before
+	// the client's session ends. Zero fails at once.
+	BeginWait time.Duration
+	// Step, if set, is called as each part of starting ends, to time it.
+	Step func(name string)
 }
 
 // Registrar records a holder on both clusters.
@@ -95,6 +107,12 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 	if o.MaxConns <= 0 {
 		o.MaxConns = 20
 	}
+	if o.MaxClientConns <= 0 {
+		o.MaxClientConns = 1000
+	}
+	if o.MaxPendingLogins <= 0 {
+		o.MaxPendingLogins = 100
+	}
 	if o.Guard == nil {
 		return nil, errors.New("proxy: Guard is required")
 	}
@@ -104,6 +122,10 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 	p := &Proxy{sessions: newRegistry(), done: make(chan error, 1), fenced: make(chan struct{})}
 	fail := func(err error) (*Proxy, error) { p.closeBackends(); return nil, err }
 	p.stopBeat = func() {}
+	step := o.Step
+	if step == nil {
+		step = func(string) {}
+	}
 
 	var user string
 	var statuses map[string]string
@@ -152,7 +174,7 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 	inv, err := New(Config{
 		Store: o.Store, Blue: rt[pin.Blue], Green: rt[pin.Green], Statuses: statuses,
 		LSN: o.LSN, Tenants: o.Tenants, Preferred: o.Preferred, Logf: o.Logf,
-		Holder: o.Store.Holder(),
+		Holder: o.Store.Holder(), BeginWait: o.BeginWait,
 		// A cluster can refuse a proxy that the store still accepts, for
 		// example when two stores disagree. It cannot recover by itself.
 		Refused: func(c pin.Cluster) {
@@ -167,18 +189,21 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 		return fail(err)
 	}
 	p.inv = inv
+	step("cluster pools")
 	// Register before the first heartbeat and before any client can connect.
 	if err := o.Guard.Register(ctx, o.Store.Holder()); err != nil {
 		return fail(err)
 	}
+	step("register")
 	if err := o.Store.Heartbeat(ctx, o.LeaseTTL); err != nil {
 		return fail(fmt.Errorf("first heartbeat: %w", err))
 	}
+	step("first heartbeat")
 	// With users, SCRAM against them; without, only the proxy's own role, which
 	// checkListen allows on loopback alone.
 	login := localUser(user)
 	if len(o.Users) > 0 {
-		if p.logins, err = newLogins(o.Users, o.Tenants); err != nil {
+		if p.logins, err = newLogins(o.Users, o.Tenants, o.Logf); err != nil {
 			return fail(err)
 		}
 		login = p.logins.login
@@ -187,8 +212,8 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 		ListenAddress:              o.Listen,
 		AuthenticationMessageLimit: 16 << 10,
 		StartupTimeout:             10 * time.Second,
-		MaxPendingConnections:      100,
-		Admission:                  limiter.New(limiter.Params{GlobalLimit: 1000, DefaultServiceMax: 1000}),
+		MaxPendingConnections:      o.MaxPendingLogins,
+		Admission:                  admission{Admission: limiter.New(limiter.Params{GlobalLimit: o.MaxClientConns, DefaultServiceMax: o.MaxClientConns}), inv: inv},
 		Authenticate:               inv.checkSettings(login, o.AllowIgnoredSettings),
 		TLSConfig:                  o.TLS,
 		RequireTLS:                 o.TLS != nil,
@@ -206,6 +231,7 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 	p.stopBeat = stop
 	go p.heartbeat(beat, o)
 	go func() { p.done <- srv.Run() }()
+	step("listener")
 	return p, nil
 }
 
@@ -238,7 +264,14 @@ func (p *Proxy) heartbeat(ctx context.Context, o Options) {
 }
 
 // WriteMetrics writes the proxy's counters in the Prometheus text format.
-func (p *Proxy) WriteMetrics(w io.Writer) { p.inv.WriteMetrics(w) }
+func (p *Proxy) WriteMetrics(w io.Writer) {
+	p.inv.WriteMetrics(w)
+	if p.logins != nil {
+		fmt.Fprintln(w, "# HELP walpin_proxy_denied_logins_total Logins refused because the user may not use the tenant it asked for.")
+		fmt.Fprintln(w, "# TYPE walpin_proxy_denied_logins_total counter")
+		fmt.Fprintf(w, "walpin_proxy_denied_logins_total %d\n", p.logins.denied.Load())
+	}
+}
 
 // Fenced is closed if the pin store condemned this proxy or a cluster refused it.
 // The caller should stop it and start a new one.
@@ -297,7 +330,7 @@ func (i *Inventory) checkSettings(login authFunc, allow bool) authFunc {
 		if err != nil {
 			return auth, err
 		}
-		refused, differs := startupProblems(r.Parameters, i.cfg.Statuses)
+		refused, differs, apply := startupProblems(r.Parameters, i.cfg.Statuses)
 		tenant := res.LogicalDatabase
 		for _, name := range differs {
 			i.ignored(atLogin, tenant, name, "differs from the server's, which applies")
@@ -306,58 +339,123 @@ func (i *Inventory) checkSettings(login authFunc, allow bool) authFunc {
 			for _, name := range refused {
 				i.ignored(atLogin, tenant, name, "was sent at login and is not applied")
 			}
-			return auth, nil
+		} else if len(refused) > 0 {
+			return i.refuseLogin(ex, tenant, refused)
 		}
-		if len(refused) == 0 {
-			return auth, nil
-		}
-		i.stats.refusedLogins.Add(1)
-		why := "walpin cannot apply these connection settings: " + quoteNames(refused)
-		if i.atLoginLog.first("refused\x00" + tenant + "\x00" + why) {
-			i.cfg.Logf("tenant %.64q: login refused: %s (logged once)", tenant, why)
-		}
-		if err := ex.Send(&pgproto3.ErrorResponse{Severity: "FATAL", SeverityUnlocalized: "FATAL", Code: "0A000",
-			Message: why, Hint: "Remove them, set them inside each transaction, or start the proxy with -allow-ignored-settings."}); err != nil {
-			return listener.AuthenticationResult{}, err
-		}
-		return listener.AuthenticationResult{}, listener.ErrAuthenticationFailed
+		auth.Service = i.newState(auth.Service, apply)
+		return auth, nil
 	}
+}
+
+// refuseLogin tells the client which settings keep it out, then ends the login.
+func (i *Inventory) refuseLogin(ex protocol.Exchange, tenant string, refused []string) (listener.AuthenticationResult, error) {
+	auth := listener.AuthenticationResult{}
+	i.stats.refusedLogins.Add(1)
+	why := "walpin cannot apply these connection settings: " + quoteNames(refused)
+	if i.atLoginLog.first("refused\x00" + tenant + "\x00" + why) {
+		i.cfg.Logf("tenant %.64q: login refused: %s (logged once)", tenant, why)
+	}
+	if err := ex.Send(&pgproto3.ErrorResponse{Severity: "FATAL", SeverityUnlocalized: "FATAL", Code: "0A000",
+		Message: why, Hint: "Remove them, or start the proxy with -allow-ignored-settings. search_path, statement_timeout, lock_timeout, idle_in_transaction_session_timeout, application_name and default_transaction_* are applied when they have a valid value."}); err != nil {
+		return auth, err
+	}
+	return auth, listener.ErrAuthenticationFailed
 }
 
 // logins holds the users that may log in, replaceable while the proxy runs.
 type logins struct {
+	// mu orders reloads. tenants and users are what the current set was built
+	// from; only set reads or writes them.
+	mu      sync.Mutex
 	tenants []string
-	users   atomic.Pointer[auth.Static]
+	users   []User
+	sets    atomic.Pointer[loginSet]
+	// denied counts logins refused for asking for a tenant the user may not use.
+	denied atomic.Uint64
+	logf   func(string, ...any)
+	logged onceLog
 }
 
-func newLogins(users []User, tenants []string) (*logins, error) {
-	l := &logins{tenants: tenants}
-	return l, l.set(users)
+// loginSet is what changes together when the users are reloaded.
+type loginSet struct {
+	static *auth.Static
+	// allow lists the tenants of each restricted user. Others may use all.
+	allow map[string]map[string]bool
 }
 
-func (l *logins) set(users []User) error {
+func newLogins(users []User, tenants []string, logf func(string, ...any)) (*logins, error) {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	l := &logins{logf: logf, logged: onceLog{limit: 100}}
+	return l, l.set(users, tenants)
+}
+
+// set replaces the users, the tenants, or both; nil keeps what there is. It
+// changes nothing if the two do not fit together.
+func (l *logins) set(users []User, tenants []string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if users == nil {
+		users = l.users
+	}
+	if tenants == nil {
+		tenants = l.tenants
+	}
 	if len(users) == 0 {
 		return errors.New("proxy: no users")
 	}
+	known := map[string]bool{}
+	for _, t := range tenants {
+		known[t] = true
+	}
+	set := &loginSet{allow: map[string]map[string]bool{}}
 	static := make([]auth.StaticUser, len(users))
 	for i, u := range users {
-		static[i] = auth.StaticUser{Username: u.Name, Verifier: u.verifier, Databases: l.tenants}
+		// SCRAM is checked for every tenant, and the tenant afterwards, so that
+		// only a client that knows the password learns what it may use.
+		static[i] = auth.StaticUser{Username: u.Name, Verifier: u.verifier, Databases: tenants}
+		for _, t := range u.Tenants {
+			if !known[t] {
+				return fmt.Errorf("proxy: user %q is limited to tenant %q, which is not in -tenants", u.Name, t)
+			}
+			if set.allow[u.Name] == nil {
+				set.allow[u.Name] = map[string]bool{}
+			}
+			set.allow[u.Name][t] = true
+		}
 	}
 	s, err := auth.NewStatic(static)
 	if err != nil {
 		return fmt.Errorf("proxy: users: %w", err)
 	}
-	l.users.Store(s)
+	set.static = s
+	l.users, l.tenants = users, tenants
+	l.sets.Store(set)
 	return nil
 }
 
-// login checks a client with SCRAM against the users of the moment.
+// login checks a client with SCRAM against the users of the moment, then that
+// the user may use the tenant.
 func (l *logins) login(ctx context.Context, r listener.StartupRequest, res listener.StartupResult[server.ResolvedStartup], ex protocol.Exchange) (listener.AuthenticationResult, error) {
 	if r.Options.PassthroughUser {
 		return listener.AuthenticationResult{}, listener.ErrUnsupportedAuthOption
 	}
-	if err := l.users.Load().Authenticate(ctx, r.User, res.LogicalDatabase, ex); err != nil {
+	set := l.sets.Load()
+	if err := set.static.Authenticate(ctx, r.User, res.LogicalDatabase, ex); err != nil {
 		return listener.AuthenticationResult{}, err
+	}
+	if allowed := set.allow[r.User]; allowed != nil && !allowed[res.LogicalDatabase] {
+		l.denied.Add(1)
+		if l.logged.first(r.User + "\x00" + res.LogicalDatabase) {
+			l.logf("user %.64q asked for tenant %.64q, which it may not use (logged once)", r.User, res.LogicalDatabase)
+		}
+		if err := ex.Send(&pgproto3.ErrorResponse{Severity: "FATAL", SeverityUnlocalized: "FATAL", Code: "28000",
+			Message: fmt.Sprintf("user %.64q may not connect to tenant %.64q", r.User, res.LogicalDatabase),
+			Hint:    "The tenants of a user are set in the auth file."}); err != nil {
+			return listener.AuthenticationResult{}, err
+		}
+		return listener.AuthenticationResult{}, listener.ErrAuthenticationFailed
 	}
 	return listener.AuthenticationResult{Service: r.User}, nil
 }
@@ -368,7 +466,31 @@ func (p *Proxy) SetUsers(users []User) error {
 	if p.logins == nil {
 		return errors.New("proxy: started without users")
 	}
-	return p.logins.set(users)
+	if len(users) == 0 {
+		return errors.New("proxy: no users")
+	}
+	return p.logins.set(users, nil)
+}
+
+// Reload replaces the tenants, the users, or both, while the proxy runs; a nil
+// one is kept. Nothing changes if they do not fit together. Connections already
+// open stay.
+func (p *Proxy) Reload(tenants []string, users []User) error {
+	if tenants != nil && len(tenants) == 0 {
+		return errors.New("proxy: at least one tenant is required")
+	}
+	if users != nil && p.logins == nil {
+		return errors.New("proxy: started without users")
+	}
+	if p.logins != nil {
+		if err := p.logins.set(users, tenants); err != nil {
+			return err
+		}
+	}
+	if tenants != nil {
+		p.inv.SetTenants(tenants)
+	}
+	return nil
 }
 
 // localUser accepts only the role the proxy itself runs as. It is a stopgap

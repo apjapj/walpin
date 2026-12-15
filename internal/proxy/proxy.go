@@ -49,6 +49,11 @@ type Config struct {
 	Preferred func(tenant string) pin.Cluster
 	// Logf receives warnings. Nil discards.
 	Logf func(format string, args ...any)
+	// BeginWait is how long a transaction that cannot start is retried before
+	// it fails. A failure ends the client's session (the library closes it), so
+	// this lets a short outage of the pin store or a cluster pass unnoticed.
+	// Zero fails at once.
+	BeginWait time.Duration
 	// RecordTimeout bounds recording a transaction's end position and entering
 	// or leaving the guard. Default 5s.
 	RecordTimeout time.Duration
@@ -65,12 +70,19 @@ type Config struct {
 
 // Inventory implements server.Inventory: one logical database per tenant.
 type Inventory struct {
-	cfg     Config
-	tenants map[string]bool
+	cfg Config
+	// tenants is replaced whole when the list is reloaded.
+	tenants atomic.Pointer[map[string]bool]
 	stats   stats
 	retry   *retrier
 	// What has been logged already, see onceLog.
-	atLoginLog, sessionLog onceLog
+	atLoginLog, sessionLog, retryLog onceLog
+	giveUpLog                        throttle
+	// states holds what is applied to each client session's transactions,
+	// by the name given to it at login. pending are those not yet registered.
+	states    sync.Map
+	pendingMu sync.Mutex
+	pending   map[string]time.Time
 }
 
 // Close makes a last attempt to record transactions that are still pending.
@@ -82,6 +94,12 @@ type stats struct {
 	// txns[cluster][kind]: kind 0 read, 1 write, 2 unknown (counted as a write).
 	txns        [2][3]atomic.Uint64
 	beginErrors atomic.Uint64
+	// beginRetries counts Begin attempts that failed and were tried again.
+	beginRetries atomic.Uint64
+	// beginWaited counts transactions that started after at least one retry;
+	// beginWaitMax is the longest such wait, in nanoseconds.
+	beginWaited  atomic.Uint64
+	beginWaitMax atomic.Int64
 	// refusedLogins counts logins turned away for their settings; ignored
 	// counts settings a client asked for and did not get, at login or later.
 	refusedLogins atomic.Uint64
@@ -107,6 +125,15 @@ func (i *Inventory) WriteMetrics(w io.Writer) {
 	fmt.Fprintln(w, "# HELP walpin_proxy_begin_errors_total Transactions refused because a pin or connection could not be taken.")
 	fmt.Fprintln(w, "# TYPE walpin_proxy_begin_errors_total counter")
 	fmt.Fprintf(w, "walpin_proxy_begin_errors_total %d\n", i.stats.beginErrors.Load())
+	fmt.Fprintln(w, "# HELP walpin_proxy_begin_retries_total Attempts to start a transaction that failed and were tried again within -begin-wait.")
+	fmt.Fprintln(w, "# TYPE walpin_proxy_begin_retries_total counter")
+	fmt.Fprintf(w, "walpin_proxy_begin_retries_total %d\n", i.stats.beginRetries.Load())
+	fmt.Fprintln(w, "# HELP walpin_proxy_begin_waited_total Transactions that started after at least one retry.")
+	fmt.Fprintln(w, "# TYPE walpin_proxy_begin_waited_total counter")
+	fmt.Fprintf(w, "walpin_proxy_begin_waited_total %d\n", i.stats.beginWaited.Load())
+	fmt.Fprintln(w, "# HELP walpin_proxy_begin_wait_max_seconds The longest a transaction waited, after retries, and then started, since the proxy started. Set -begin-wait above the longest failover; compare.")
+	fmt.Fprintln(w, "# TYPE walpin_proxy_begin_wait_max_seconds gauge")
+	fmt.Fprintf(w, "walpin_proxy_begin_wait_max_seconds %.3f\n", time.Duration(i.stats.beginWaitMax.Load()).Seconds())
 	fmt.Fprintln(w, "# HELP walpin_proxy_refused_logins_total Logins refused for asking for settings the proxy cannot apply.")
 	fmt.Fprintln(w, "# TYPE walpin_proxy_refused_logins_total counter")
 	fmt.Fprintf(w, "walpin_proxy_refused_logins_total %d\n", i.stats.refusedLogins.Load())
@@ -143,16 +170,26 @@ func New(cfg Config) (*Inventory, error) {
 	if cfg.RecordTimeout <= 0 {
 		cfg.RecordTimeout = 5 * time.Second
 	}
-	i := &Inventory{cfg: cfg, tenants: map[string]bool{}, retry: newRetrier(), atLoginLog: onceLog{limit: 100}}
-	for _, t := range cfg.Tenants {
-		i.tenants[t] = true
-	}
+	i := &Inventory{cfg: cfg, retry: newRetrier(), atLoginLog: onceLog{limit: 100}, retryLog: onceLog{limit: 1000}, pending: map[string]time.Time{}}
+	i.SetTenants(cfg.Tenants)
 	return i, nil
 }
 
+// SetTenants replaces the tenants clients may connect to. Sessions already open
+// stay, also those of a tenant no longer listed.
+func (i *Inventory) SetTenants(names []string) {
+	m := make(map[string]bool, len(names))
+	for _, t := range names {
+		m[t] = true
+	}
+	i.tenants.Store(&m)
+}
+
+func (i *Inventory) serves(tenant string) bool { return (*i.tenants.Load())[tenant] }
+
 // GetLogicalDatabase accepts exactly the configured tenants.
 func (i *Inventory) GetLogicalDatabase(name string) (topology.LogicalDatabase, bool) {
-	if !i.tenants[name] {
+	if !i.serves(name) {
 		return topology.LogicalDatabase{}, false
 	}
 	return topology.LogicalDatabase{Cluster: name}, true
@@ -160,7 +197,7 @@ func (i *Inventory) GetLogicalDatabase(name string) (topology.LogicalDatabase, b
 
 // GetBackend returns the backend of one tenant. The cluster name is the tenant.
 func (i *Inventory) GetBackend(tenant string) (server.Backend, bool) {
-	if !i.tenants[tenant] {
+	if !i.serves(tenant) {
 		return nil, false
 	}
 	return &tenantBackend{pb: &pinBackend{inv: i, tenant: tenant}}, true
@@ -188,7 +225,72 @@ func (b *pinBackend) LoadShedder() session.LoadShedder { return b.inv.cfg.Blue.L
 
 // Acquire is called when a client transaction starts. It takes the pin, so the
 // transaction runs on the cluster that owns the tenant.
+//
+// An error here ends the client's session, because the library closes it. So
+// a failure that may pass (the pin store or a cluster unreachable for a moment)
+// is retried for up to BeginWait first. A drain does not come here: the store's
+// Begin waits for it to end.
 func (b *pinBackend) Acquire(ctx context.Context, req session.LinkRequest) (link.Link, error) {
+	wait := b.inv.cfg.BeginWait
+	start := time.Now()
+	delay := 20 * time.Millisecond
+	attempts := 0
+	for {
+		l, transient, err := b.acquire(ctx, req)
+		if err == nil {
+			if attempts > 0 {
+				b.waited(time.Since(start))
+			}
+			return l, nil
+		}
+		left := wait - time.Since(start)
+		if !transient || left <= 0 || ctx.Err() != nil {
+			if transient {
+				b.inv.stats.beginErrors.Add(1)
+				if wait > 0 && b.inv.giveUpLog.allow(time.Now()) {
+					b.inv.cfg.Logf("tenant %.64q: gave up starting a transaction after %v (-begin-wait %v), the client's session ends: %v (logged at most once a second)",
+						b.tenant, time.Since(start).Round(time.Millisecond), wait, strings.TrimSpace(err.Error()))
+				}
+				err = rejectError(err)
+			}
+			return nil, err
+		}
+		attempts++
+		b.inv.stats.beginRetries.Add(1)
+		if b.inv.retryLog.first(b.tenant) {
+			b.inv.cfg.Logf("tenant %.64q: cannot start a transaction, retrying for up to %v: %v (logged once)", b.tenant, wait, strings.TrimSpace(err.Error()))
+		}
+		select {
+		case <-time.After(min(delay, left)):
+		case <-ctx.Done():
+			b.inv.stats.beginErrors.Add(1)
+			return nil, err // the client has gone
+		}
+		delay = min(delay*2, 500*time.Millisecond)
+	}
+}
+
+// waited records a transaction that started after retries. A wait longer than
+// any before is logged, which is how an operator reads off a failover's length.
+func (b *pinBackend) waited(d time.Duration) {
+	st := &b.inv.stats
+	st.beginWaited.Add(1)
+	for {
+		old := st.beginWaitMax.Load()
+		if int64(d) <= old {
+			return
+		}
+		if st.beginWaitMax.CompareAndSwap(old, int64(d)) {
+			b.inv.cfg.Logf("tenant %.64q: a transaction started after waiting %v, the longest so far (-begin-wait is %v)",
+				b.tenant, d.Round(time.Millisecond), b.inv.cfg.BeginWait)
+			return
+		}
+	}
+}
+
+// acquire is one attempt. transient says that the failure may pass, so another
+// attempt is worth making: nothing ran and nothing was refused for good.
+func (b *pinBackend) acquire(ctx context.Context, req session.LinkRequest) (_ link.Link, transient bool, _ error) {
 	cfg := b.inv.cfg
 	var owner pin.Cluster
 	var tok pin.Token
@@ -203,8 +305,11 @@ func (b *pinBackend) Acquire(ctx context.Context, req session.LinkRequest) (link
 		err = fmt.Errorf("pin store: unexpected system identifier %q", epoch.System)
 	}
 	if err != nil {
-		b.inv.stats.beginErrors.Add(1)
-		return nil, fmt.Errorf("tenant %q: %w", b.tenant, err)
+		stored := !errors.Is(err, pin.ErrFenced) && !errors.Is(err, pin.ErrStaleStore) && ctx.Err() == nil
+		if !stored {
+			b.inv.stats.beginErrors.Add(1)
+		}
+		return nil, stored, fmt.Errorf("tenant %q: %w", b.tenant, err)
 	}
 	inner := cfg.Blue
 	if owner == pin.Green {
@@ -212,17 +317,30 @@ func (b *pinBackend) Acquire(ctx context.Context, req session.LinkRequest) (link
 	}
 	l, err := inner.Acquire(ctx, req)
 	if err != nil {
-		b.inv.stats.beginErrors.Add(1)
 		// Nothing ran, so nothing was written.
 		b.finish(b.completeRead(tok))
-		return nil, fmt.Errorf("tenant %q on %s: %w", b.tenant, owner, err)
+		retry := ctx.Err() == nil
+		if !retry {
+			b.inv.stats.beginErrors.Add(1)
+		}
+		return nil, retry, fmt.Errorf("tenant %q on %s: %w", b.tenant, owner, err)
 	}
 	pl := &pinLink{Link: l, b: b, owner: owner, tok: tok, epoch: epoch}
+	st := b.inv.stateOf(req)
+	pl.state = st
 	// The guard: while this connection is checked out the cluster knows a live
 	// holder is using it, so a fence waits for it, and a fenced holder is
 	// refused before it runs anything.
 	// The flush makes the connection's WAL count current for the next statement.
-	if err := pl.sql(ctx, "SELECT pg_stat_force_next_flush(), "+enterCall(cfg.Holder, epoch)); err != nil {
+	// Then the client's settings, which must not hold up the guard, and the
+	// values that result, to tell later what the client changed.
+	apply := st.statement()
+	if apply != "" {
+		apply += "; "
+	}
+	start, err := pl.query(ctx, "SELECT pg_stat_force_next_flush(), "+enterCall(cfg.Holder, epoch)+"; "+apply+watchedValues)
+	pl.start = start
+	if err != nil {
 		b.inv.stats.beginErrors.Add(1)
 		if refused(err) && cfg.Refused != nil {
 			cfg.Refused(owner)
@@ -243,7 +361,11 @@ func (b *pinBackend) Acquire(ctx context.Context, req session.LinkRequest) (link
 		} else {
 			b.finish(b.completeRead(tok))
 		}
-		return nil, fmt.Errorf("tenant %q on %s: guard: %w", b.tenant, owner, err)
+		what := "guard"
+		if apply != "" {
+			what = "guard or client settings"
+		}
+		return nil, false, fmt.Errorf("tenant %q on %s: %s: %w", b.tenant, owner, what, err)
 	}
 	pl.entered = true
 	// Where the connection's WAL count stands before the client's transaction.
@@ -251,7 +373,7 @@ func (b *pinBackend) Acquire(ctx context.Context, req session.LinkRequest) (link
 	if n, err := pl.query(ctx, walRecords); err == nil {
 		pl.walBefore = n
 	}
-	return pl, nil
+	return pl, false, nil
 }
 
 // pinLink is a checked-out connection that records the end of its transaction.
@@ -271,6 +393,10 @@ type pinLink struct {
 	// walBefore is the connection's count of WAL records when it was checked
 	// out, or empty if unknown.
 	walBefore string
+	// state is the client session's; start holds the watched settings as the
+	// transaction began, after the client's were applied.
+	state *state
+	start string
 }
 
 // walRecords reads how many WAL records this connection's backend has written.
@@ -376,8 +502,10 @@ func (l *pinLink) Release() error {
 		// or the backend ends.
 		if l.Link.Idle() {
 			// The flush makes the connection's WAL count current for the
-			// next statement.
-			if err := l.sql(context.Background(), "SELECT pg_stat_force_next_flush(), "+leaveCall(cfg.Holder, l.epoch)); err != nil {
+			// next statement. The client's settings are read first, then
+			// taken off, so that they cannot affect leaving the guard.
+			end, _, err := l.ends(context.Background(), watchedValues+"; "+resetApplied+"; SELECT pg_stat_force_next_flush(), "+leaveCall(cfg.Holder, l.epoch))
+			if err != nil {
 				cfg.Logf("tenant %s: leave failed, closing the connection: %v", l.b.tenant, strings.TrimSpace(err.Error()))
 				l.Link.ForceClose()
 			} else {
@@ -388,13 +516,18 @@ func (l *pinLink) Release() error {
 					}
 				}
 				// After the count is read: dropping temporary tables writes WAL.
-				// The watched settings are read before and after the reset, in
-				// the same message, to report what the client had changed.
-				if before, after, err := l.ends(context.Background(), watchedValues+"; "+scrub+"; "+watchedValues); err != nil {
+				if _, _, err := l.ends(context.Background(), scrub); err != nil {
 					cfg.Logf("tenant %s: cannot clean the connection, closing it: %v", l.b.tenant, strings.TrimSpace(err.Error()))
 					l.Link.ForceClose()
-				} else {
-					for _, name := range changed(before, after) {
+				} else if l.start != "" {
+					// What the client changed during the session: the
+					// settings the proxy applies are kept for its next
+					// transactions, the others reported.
+					kept, other := l.state.learn(l.start, end)
+					if l.state != nil {
+						l.state.set(kept)
+					}
+					for _, name := range other {
 						l.b.inv.ignored(inSession, l.b.tenant, name, "was set for the session and has been reset; set it inside each transaction")
 					}
 				}
@@ -464,4 +597,20 @@ func (b *pinBackend) finish(end func(context.Context) error) {
 		}
 		cfg.Logf("tenant %s: end of transaction recorded after retrying", b.tenant)
 	})
+}
+
+// throttle allows one event a second.
+type throttle struct {
+	mu   sync.Mutex
+	last time.Time
+}
+
+func (t *throttle) allow(now time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if now.Sub(t.last) < time.Second {
+		return false
+	}
+	t.last = now
+	return true
 }

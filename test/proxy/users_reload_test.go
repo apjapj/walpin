@@ -63,7 +63,7 @@ func TestReloadUsersAndStatusForOneTenant(t *testing.T) {
 	}
 
 	write("")
-	hup("users not changed")
+	hup("tenants and users not changed")
 	try("app", "second password", true)
 
 	status := func(tenant string) string {

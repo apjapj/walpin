@@ -1,0 +1,38 @@
+# Proxy and runner kept running by Docker. A sample to adapt, not a full
+# deployment: the clusters and the pin store run elsewhere. Put the connection
+# strings in proxy.env and runner.env (see deploy/systemd/*.env.example), and
+# tenants, users, tls.crt and tls.key in ./config, readable by user 10001.
+#   docker compose -f deploy/walpin/compose.example.yaml up -d --build
+# Reread tenants and users:
+#   docker compose -f deploy/walpin/compose.example.yaml exec proxy sh -c 'kill -HUP 1'
+# Not "docker compose kill -s HUP": Docker then counts the container as stopped by
+# hand and no longer restarts it, so a later fence would leave the proxy down.
+x-walpin: &walpin
+  image: walpin
+  build:
+    context: ../..
+    dockerfile: deploy/walpin/Dockerfile
+  # A proxy that has been fenced exits and must be started again.
+  restart: always
+
+services:
+  proxy:
+    <<: *walpin
+    env_file: proxy.env
+    command: >
+      proxy -listen 0.0.0.0:6432 -tenants-file /config/tenants -auth-file /config/users
+      -tls-cert-file /config/tls.crt -tls-key-file /config/tls.key -metrics-listen 0.0.0.0:9187
+    volumes:
+      - ./config:/config:ro
+    ports:
+      - "6432:6432"
+      # Metrics have no authentication: keep them on this host.
+      - "127.0.0.1:9187:9187"
+    # Longer than -shutdown-timeout (30s).
+    stop_grace_period: 45s
+  runner:
+    <<: *walpin
+    env_file: runner.env
+    command: run -metrics-listen 0.0.0.0:9188
+    ports:
+      - "127.0.0.1:9188:9188"

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/apjapj/walpin/internal/obs"
 	"github.com/apjapj/walpin/internal/pin"
 )
 
@@ -92,6 +93,30 @@ func (c *Clusters) Confirmed(ctx context.Context, owner pin.Cluster) (pin.LSN, e
 		return 0, fmt.Errorf("slot %q on %s has no confirmed position yet", slot, owner)
 	}
 	return pin.ParseLSN(*s)
+}
+
+// Slot reports on owner's replication slot: the WAL it holds back, whether the
+// other cluster is connected to it, and whether the server has given up on it
+// (max_slot_wal_keep_size and the like). A lost slot holds nothing back.
+func (c *Clusters) Slot(ctx context.Context, owner pin.Cluster) (obs.Slot, error) {
+	var b *int64
+	var status *string
+	var out obs.Slot
+	slot := c.slots[owner]
+	err := c.pools[owner].QueryRow(ctx,
+		"SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)::bigint, active, wal_status"+
+			" FROM pg_replication_slots WHERE slot_name = $1", slot).Scan(&b, &out.Active, &status)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return obs.Slot{}, fmt.Errorf("no replication slot %q on %s", slot, owner)
+	case err != nil:
+		return obs.Slot{}, err
+	}
+	out.Lost = status != nil && *status == "lost"
+	if b != nil && !out.Lost {
+		out.Retained = uint64(max(*b, 0))
+	}
+	return out, nil
 }
 
 // Fence implements reap.Fencer. It fails after the lock timeout if one of the

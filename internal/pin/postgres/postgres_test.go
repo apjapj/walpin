@@ -71,6 +71,22 @@ func TestConformance(t *testing.T) {
 	})
 }
 
+// A proxy whose pool is all taken can still renew its lease.
+func TestHeartbeatDoesNotWaitForThePool(t *testing.T) {
+	ctx := context.Background()
+	s := mustOpen(t, newStore(t)+" pool_max_conns=1", 0, nil)
+	busy, err := s.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Release()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := s.Heartbeat(ctx, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMissingStoreIsNotAnEmptyStore(t *testing.T) {
 	ctx := context.Background()
 	dsn := newDB(t)

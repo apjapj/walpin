@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"fmt"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -20,9 +19,11 @@ var pgProxyOption = regexp.MustCompile(`-c pg_proxy\.\w+=[!-~]+`)
 
 // startupProblems sorts a client's startup parameters. refused are settings the
 // client asked for and would not get; differs are ones that drivers send on
-// their own and whose value does not match the clusters. server holds the
+// their own and whose value does not match the clusters. apply holds the
+// settings the proxy will apply to the client's transactions. server holds the
 // clusters' parameter statuses.
-func startupProblems(params, server map[string]string) (refused, differs []string) {
+func startupProblems(params, server map[string]string) (refused, differs []string, apply map[string]string) {
+	apply = map[string]string{}
 	fold := func(v string) string { return strings.ToUpper(strings.ReplaceAll(v, " ", "")) }
 	// As PostgreSQL reads encoding names: letters and digits only. asyncpg
 	// sends the name in quotes.
@@ -48,11 +49,19 @@ func startupProblems(params, server map[string]string) (refused, differs []strin
 	for name, value := range params {
 		ok := false
 		switch key := strings.ToLower(name); {
-		case key == "user", key == "database", key == "application_name", strings.HasPrefix(key, "_pq_."):
+		case key == "user", key == "database", strings.HasPrefix(key, "_pq_."):
 			ok = true
 		case key == "options":
-			v, err := url.QueryUnescape(value)
-			ok = err == nil && strings.TrimSpace(pgProxyOption.ReplaceAllString(v, "")) == ""
+			var opts map[string]string
+			if opts, ok = parseOptions(value); ok {
+				for k, v := range opts {
+					apply[k] = v
+				}
+			}
+		case applicable[key] != nil:
+			if ok = settingValue(key, value); ok {
+				apply[key] = value
+			}
 		case key == "client_encoding":
 			// SQL_ASCII asks for no conversion; psql sends it in the C locale.
 			ok = encoding(value) == encoding(server["client_encoding"]) || encoding(value) == "SQLASCII"
@@ -86,7 +95,7 @@ func startupProblems(params, server map[string]string) (refused, differs []strin
 		}
 	}
 	slices.Sort(refused)
-	return refused, differs
+	return refused, differs, apply
 }
 
 // onceLog says whether a subject is new. With a limit it gives up after that
@@ -143,7 +152,7 @@ var watched = []string{
 	"default_transaction_isolation", "default_transaction_read_only", "default_transaction_deferrable",
 	"search_path", "TimeZone", "DateStyle", "IntervalStyle", "client_encoding", "bytea_output",
 	"statement_timeout", "lock_timeout", "transaction_timeout", "idle_in_transaction_session_timeout",
-	"synchronous_commit", "work_mem",
+	"synchronous_commit", "work_mem", "application_name",
 }
 
 // watchedValues returns one row holding every watched value. It runs before and
