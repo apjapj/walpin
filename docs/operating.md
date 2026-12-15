@@ -52,6 +52,16 @@ FAIL. It checks:
   `primary_slot_name`, a `dbname` in `primary_conninfo`, and that the slot has
   been copied and is synchronised. A cluster with no standby says nothing. See
   [failover slots](https://www.postgresql.org/docs/17/logical-replication-failover.html).
+- **The pin store**, with `-store PATH` or `-store-dsn DSN` (or `WALPIN_STORE`,
+  `WALPIN_STORE_DSN`), so one command covers the whole set-up. It must open and
+  be readable. For a PostgreSQL store: FAIL if the address reaches a standby;
+  which server it is (system identifier and timeline); what each cluster has
+  recorded about it (FAIL if one refuses it as older than a store it has seen,
+  WARN while one is still catching up); and its standbys: WARN if there is none
+  or it is asynchronous (the last pins can be lost in a failover), FAIL if
+  `synchronous_standby_names` is set but no standby is synchronous, since every
+  commit would wait. Seeing standbys needs `pg_monitor` or a superuser. A SQLite
+  store only has to open: it has one host and no standby.
 
 It never changes anything. The connection error is not printed, since it can
 echo parts of a connection string.
@@ -74,8 +84,21 @@ even.
 
 With `-blue` and `-green` it then runs every check of `walpin check` (same
 flags) and exits 1 on a FAIL, so one command is the go/no-go before the first
-step. It reads only; it does not touch the pin store, so tenants that are already
-pinned are not shown (use [`walpin status`](#what-is-pinned-walpin-status)).
+step. Everything above reads only.
+
+**Where things stand now.** Give `-store PATH` or `-store-dsn DSN` and `plan`
+reads the pins (it changes nothing in the store): tenants already pinned start
+from the cluster their pin is on, so a half-finished migration plans from where
+it is. It also says how many tenants wait for the other cluster to confirm a
+write and how many have a transaction in flight, and names pins for tenants that
+are not in the list. Tenants with no pin sit where the ramp puts them: `-from
+PCT` says what it is now (or the percentage line of `-ramp-file`).
+
+**Going back.** `-back` plans the way back to blue: the steps fall (default
+`75,50,25,0`), each tenant that comes back at a step is one that the router sends
+to blue at that percentage, and nobody moves twice. Going back needs green's
+changes to reach blue, so check replication from green to blue first
+(`walpin check` and `walpin status -blue .. -green ..`).
 
 ## Same schema on both? `walpin drift`
 ```bash
@@ -154,6 +177,18 @@ long each step took:
 ```
 walpin proxy: started in 240ms: pin store 31ms, clusters 52ms, role check 40ms, cluster pools 61ms, register 30ms, first heartbeat 21ms, listener 5ms
 ```
+
+## Dashboard and alerts
+[`deploy/grafana/walpin-dashboard.json`](../deploy/grafana/walpin-dashboard.json)
+is a Grafana dashboard for the metrics below (import it and pick the Prometheus
+data source that scrapes `-metrics-listen`): the ramp and pins, release wait,
+replication slots, proxies and the pin store, and what clients see.
+[`deploy/prometheus/walpin-alerts.yml`](../deploy/prometheus/walpin-alerts.yml)
+has the alerts suggested under [Metrics](#metrics) as Prometheus rules. Change
+the job names (`walpin-proxy`, `walpin-runner`) and the thresholds to yours. Both
+use only metrics that walpin exports (checked against the source); the rules have
+not been run through `promtool`, and the dashboard was checked as JSON, not
+rendered in Grafana.
 
 ## Metrics
 `walpin proxy` and `walpin run` take `-metrics-listen host:port` and serve

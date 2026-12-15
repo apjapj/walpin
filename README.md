@@ -6,7 +6,7 @@ LSN-released database pins for gradual PostgreSQL migrations and blue/green spli
 
 <img src="docs/animation/walpin.gif" alt="An animation: walpin sits between an app and two databases, moves tenants from blue to green a few at a time, pins a tenant to blue after a write, and lifts the pin once green has caught up" width="720">
 
-**Version 0.39.0. Working proxy with the dead-proxy guard, SCRAM login and TLS. Early software, not yet for production use: see the [limits](docs/limits.md).**
+**Version 0.40.0. Working proxy with the dead-proxy guard, SCRAM login and TLS. Early software, not yet for production use: see the [limits](docs/limits.md).**
 
 ## The problem
 With two writable clusters replicating to each other, moving a tenant before its
@@ -192,6 +192,7 @@ behind `walpin proxy`. See [PgBouncer](docs/pgbouncer.md).
 - [Reaper](docs/reaper.md)
 - [Runner](docs/runner.md)
 - [Proxy](docs/proxy.md)
+- [The pin store under Patroni](docs/patroni.md)
 - [Failover runbook](docs/runbook-failover.md): choosing and rehearsing `-begin-wait`
 - [Operating: check, status, metrics](docs/operating.md)
 - [Development](docs/development.md)

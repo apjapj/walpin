@@ -1,0 +1,1463 @@
+{
+ "title": "walpin",
+ "uid": "walpin-overview",
+ "tags": [
+  "walpin",
+  "postgresql"
+ ],
+ "timezone": "browser",
+ "schemaVersion": 39,
+ "version": 1,
+ "refresh": "30s",
+ "time": {
+  "from": "now-3h",
+  "to": "now"
+ },
+ "description": "walpin proxy and runner: pins, release wait, replication slots, proxies, the pin store and what clients see. Import it and pick the Prometheus data source that scrapes -metrics-listen.",
+ "templating": {
+  "list": [
+   {
+    "name": "DS",
+    "label": "Data source",
+    "type": "datasource",
+    "query": "prometheus",
+    "current": {},
+    "hide": 0
+   }
+  ]
+ },
+ "panels": [
+  {
+   "type": "row",
+   "title": "Migration",
+   "id": 1,
+   "collapsed": false,
+   "gridPos": {
+    "h": 1,
+    "w": 24,
+    "x": 0,
+    "y": 0
+   },
+   "panels": []
+  },
+  {
+   "type": "stat",
+   "title": "Ramp (% of tenants to green)",
+   "id": 2,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "",
+   "gridPos": {
+    "h": 4,
+    "w": 4,
+    "x": 0,
+    "y": 1
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       }
+      ]
+     },
+     "color": {
+      "mode": "thresholds"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "background",
+    "graphMode": "none",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "max(walpin_ramp_percent)"
+    }
+   ]
+  },
+  {
+   "type": "stat",
+   "title": "Pins on blue",
+   "id": 3,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "",
+   "gridPos": {
+    "h": 4,
+    "w": 4,
+    "x": 4,
+    "y": 1
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       }
+      ]
+     },
+     "color": {
+      "mode": "thresholds"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "background",
+    "graphMode": "none",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "sum(walpin_pins{owner=\"blue\"})"
+    }
+   ]
+  },
+  {
+   "type": "stat",
+   "title": "Pins on green",
+   "id": 4,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "",
+   "gridPos": {
+    "h": 4,
+    "w": 4,
+    "x": 8,
+    "y": 1
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       }
+      ]
+     },
+     "color": {
+      "mode": "thresholds"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "background",
+    "graphMode": "none",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "sum(walpin_pins{owner=\"green\"})"
+    }
+   ]
+  },
+  {
+   "type": "stat",
+   "title": "Pins carrying a write",
+   "id": 5,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "Pins still waiting for the other cluster to confirm a write.",
+   "gridPos": {
+    "h": 4,
+    "w": 4,
+    "x": 12,
+    "y": 1
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       }
+      ]
+     },
+     "color": {
+      "mode": "thresholds"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "background",
+    "graphMode": "none",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "max(walpin_pins_with_writes)"
+    }
+   ]
+  },
+  {
+   "type": "stat",
+   "title": "Tenants fixed by the ramp file",
+   "id": 6,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "",
+   "gridPos": {
+    "h": 4,
+    "w": 4,
+    "x": 16,
+    "y": 1
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       }
+      ]
+     },
+     "color": {
+      "mode": "thresholds"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "background",
+    "graphMode": "none",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "max(walpin_ramp_overrides)"
+    }
+   ]
+  },
+  {
+   "type": "stat",
+   "title": "Transactions in flight",
+   "id": 7,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "",
+   "gridPos": {
+    "h": 4,
+    "w": 4,
+    "x": 20,
+    "y": 1
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       }
+      ]
+     },
+     "color": {
+      "mode": "thresholds"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "background",
+    "graphMode": "none",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "sum(walpin_transactions_in_flight)"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Pins by owner",
+   "id": 8,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 0,
+    "y": 5
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "sum by (owner) (walpin_pins)",
+     "legendFormat": "{{owner}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Release wait (WAL the slowest pin waits for)",
+   "id": 9,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "Growing for a long time: replication is stuck.",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 8,
+    "y": 5
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "bytes",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "max by (owner) (walpin_release_wait_bytes)",
+     "legendFormat": "{{owner}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Oldest pin write age",
+   "id": 10,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "Growing for a long time: replication is stuck, or a tenant never goes quiet.",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 16,
+    "y": 5
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "max by (owner) (walpin_oldest_pin_write_age_seconds)",
+     "legendFormat": "{{owner}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Drains",
+   "id": 11,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "Per 5 minutes, from the runner.",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 0,
+    "y": 12
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "sum by (outcome) (increase(walpin_runner_drains_total[5m]))",
+     "legendFormat": "{{outcome}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Transactions per second",
+   "id": 12,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 8,
+    "y": 12
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "sum by (cluster, kind) (rate(walpin_proxy_transactions_total[1m]))",
+     "legendFormat": "{{cluster}} {{kind}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Transactions in flight",
+   "id": 13,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 16,
+    "y": 12
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "sum by (owner) (walpin_transactions_in_flight)",
+     "legendFormat": "{{owner}}"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "max(walpin_oldest_transaction_age_seconds{state=\"live\"})",
+     "legendFormat": "oldest live (s)"
+    }
+   ]
+  },
+  {
+   "type": "row",
+   "title": "Replication slots",
+   "id": 14,
+   "collapsed": false,
+   "gridPos": {
+    "h": 1,
+    "w": 24,
+    "x": 0,
+    "y": 19
+   },
+   "panels": []
+  },
+  {
+   "type": "timeseries",
+   "title": "WAL retained by the slot",
+   "id": 15,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "Growth can fill the disk of the server that owns the slot.",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 0,
+    "y": 20
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "bytes",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "max by (owner) (walpin_slot_retained_bytes)",
+     "legendFormat": "{{owner}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Slot active",
+   "id": 16,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "1: the other cluster is connected to the slot.",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 8,
+    "y": 20
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "min by (owner) (walpin_slot_active)",
+     "legendFormat": "{{owner}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Slot readable / lost",
+   "id": 17,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "Readable should be 1, lost should be 0.",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 16,
+    "y": 20
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "min by (owner) (walpin_slot_readable)",
+     "legendFormat": "readable {{owner}}"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "max by (owner) (walpin_slot_lost)",
+     "legendFormat": "lost {{owner}}"
+    }
+   ]
+  },
+  {
+   "type": "row",
+   "title": "Proxies and pin store",
+   "id": 18,
+   "collapsed": false,
+   "gridPos": {
+    "h": 1,
+    "w": 24,
+    "x": 0,
+    "y": 27
+   },
+   "panels": []
+  },
+  {
+   "type": "timeseries",
+   "title": "Proxies by state",
+   "id": 19,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "Expired or condemned above zero for more than a minute: a proxy died and the runner is not reaping.",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 0,
+    "y": 28
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "max by (state) (walpin_holders)",
+     "legendFormat": "{{state}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Store accepted by each cluster",
+   "id": 20,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "0: that cluster refuses this pin store (an older server or a different one).",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 8,
+    "y": 28
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "min by (cluster) (walpin_store_accepted)",
+     "legendFormat": "{{cluster}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Store timeline",
+   "id": 21,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "A step up is a failover to a promoted standby.",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 16,
+    "y": 28
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "max(walpin_store_timeline)",
+     "legendFormat": "timeline"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Store call wait, p99",
+   "id": 22,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "Long waits: a full pool; see max connections in the proxy docs.",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 0,
+    "y": 35
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "histogram_quantile(0.99, sum by (le) (rate(walpin_store_call_wait_seconds_bucket[5m])))",
+     "legendFormat": "p99 wait for a connection"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Store call run, p99",
+   "id": 23,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "Long runs: the store or its disk.",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 8,
+    "y": 35
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "histogram_quantile(0.99, sum by (le) (rate(walpin_store_call_run_seconds_bucket[5m])))",
+     "legendFormat": "p99 run"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Store connections",
+   "id": 24,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 16,
+    "y": 35
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "sum(walpin_store_connections{state=\"in_use\"})",
+     "legendFormat": "in use"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "max(walpin_store_connections{state=\"max\"})",
+     "legendFormat": "max"
+    }
+   ]
+  },
+  {
+   "type": "row",
+   "title": "What clients see",
+   "id": 25,
+   "collapsed": false,
+   "gridPos": {
+    "h": 1,
+    "w": 24,
+    "x": 0,
+    "y": 42
+   },
+   "panels": []
+  },
+  {
+   "type": "timeseries",
+   "title": "Begin errors and retries",
+   "id": 26,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "Per second. Errors mean -begin-wait ran out.",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 0,
+    "y": 43
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "sum(rate(walpin_proxy_begin_errors_total[5m]))",
+     "legendFormat": "begin errors (each ended a session)"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "sum(rate(walpin_proxy_begin_retries_total[5m]))",
+     "legendFormat": "retries"
+    },
+    {
+     "refId": "C",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "sum(rate(walpin_proxy_begin_waited_total[5m]))",
+     "legendFormat": "started after a wait"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Longest begin wait",
+   "id": 27,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "Compare with -begin-wait.",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 8,
+    "y": 43
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "max(walpin_proxy_begin_wait_max_seconds)",
+     "legendFormat": "since start"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Pending completions",
+   "id": 28,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 16,
+    "y": 43
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "sum(walpin_proxy_pending_completions)",
+     "legendFormat": "pending"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Refused logins",
+   "id": 29,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 0,
+    "y": 50
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "sum(rate(walpin_proxy_refused_logins_total[5m]))",
+     "legendFormat": "refused (settings)"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "sum(rate(walpin_proxy_denied_logins_total[5m]))",
+     "legendFormat": "denied (tenant)"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Ignored client settings",
+   "id": 30,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "Settings that did not take effect, at login or in a session.",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 8,
+    "y": 50
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "sum by (when) (rate(walpin_proxy_ignored_settings_total[5m]))",
+     "legendFormat": "{{when}}"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Store call timeouts",
+   "id": 31,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS}"
+   },
+   "description": "",
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 16,
+    "y": 50
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS}"
+     },
+     "expr": "sum(increase(walpin_store_call_timeouts_total[5m]))",
+     "legendFormat": "timeouts per 5 min"
+    }
+   ]
+  }
+ ]
+}

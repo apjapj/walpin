@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/apjapj/walpin/internal/check"
+	"github.com/apjapj/walpin/internal/obs"
+	"github.com/apjapj/walpin/internal/pg"
 	"github.com/apjapj/walpin/internal/pin"
 )
 
@@ -29,7 +31,15 @@ func checkCmd(args []string) int {
 	walFail := fs.String("wal-fail", "0", "fail when a replication slot retains more WAL than this (0 turns it off)")
 	blueStandby := fs.String("blue-standby", "", "connection string for a standby of blue; checks it would take over blue's slot (env WALPIN_BLUE_STANDBY)")
 	greenStandby := fs.String("green-standby", "", "connection string for a standby of green (env WALPIN_GREEN_STANDBY)")
+	store := addStoreFlags(fs)
 	fs.Parse(args)
+	useStore := *store.path != "" || *store.dsn != "" || os.Getenv("WALPIN_STORE_DSN") != "" || os.Getenv("WALPIN_STORE") != ""
+	if useStore {
+		if err := store.check(); err != nil {
+			fmt.Fprintln(os.Stderr, "walpin check:", err)
+			return 2
+		}
+	}
 	if *blue == "" {
 		*blue = os.Getenv("WALPIN_BLUE")
 	}
@@ -43,7 +53,7 @@ func checkCmd(args []string) int {
 		*greenStandby = os.Getenv("WALPIN_GREEN_STANDBY")
 	}
 	if *blue == "" || *green == "" {
-		fmt.Fprintln(os.Stderr, "usage: walpin check -blue DSN -green DSN [-blue-slot NAME] [-green-slot NAME] [-proxy-role NAME] [-runner-role NAME] [-allow-role A,B] [-wal-warn SIZE] [-wal-fail SIZE] [-blue-standby DSN] [-green-standby DSN]")
+		fmt.Fprintln(os.Stderr, "usage: walpin check -blue DSN -green DSN [-blue-slot NAME] [-green-slot NAME] [-proxy-role NAME] [-runner-role NAME] [-allow-role A,B] [-wal-warn SIZE] [-wal-fail SIZE] [-blue-standby DSN] [-green-standby DSN] [-store PATH | -store-dsn DSN]")
 		return 2
 	}
 	warnBytes, err := parseBytes(*walWarn)
@@ -67,7 +77,7 @@ func checkCmd(args []string) int {
 	worst := runChecks(ctx, checkParams{
 		blue: *blue, green: *green, blueSlot: *blueSlot, greenSlot: *greenSlot,
 		proxyRole: *proxyRole, allowed: allowed, warnBytes: warnBytes, failBytes: failBytes,
-		blueStandby: *blueStandby, greenStandby: *greenStandby,
+		blueStandby: *blueStandby, greenStandby: *greenStandby, store: store, useStore: useStore,
 	})
 	return printVerdict(worst)
 }
@@ -79,6 +89,9 @@ type checkParams struct {
 	allowed                          []string
 	warnBytes, failBytes             int64
 	blueStandby, greenStandby        string
+	// store is checked too when useStore is set.
+	store    storeFlags
+	useStore bool
 }
 
 // printVerdict prints the closing line and returns the exit code.
@@ -153,7 +166,59 @@ func runChecks(ctx context.Context, p checkParams) check.Level {
 	if conns[pin.Blue] != nil && conns[pin.Green] != nil {
 		show(check.Sequences(ctx, conns[pin.Blue], conns[pin.Green]))
 	}
+	if p.useStore {
+		show(storeChecks(ctx, p))
+	}
 	return worst
+}
+
+// storeChecks looks at the pin store: that it opens, which server it is, what
+// each cluster has recorded about it and, for PostgreSQL, its standbys.
+func storeChecks(ctx context.Context, p checkParams) []check.Result {
+	fail := func(msg string) []check.Result {
+		// The error may echo parts of a connection string; say only what failed.
+		return []check.Result{{Cluster: check.StoreCluster, Level: check.Fail, Message: msg}}
+	}
+	const standbyMsg = "the store address reaches a standby (recovery is in progress): it is read-only, so no transaction can start. Point -store-dsn at the primary, or list both with target_session_attrs=read-write"
+	s, err := p.store.open(ctx, 0)
+	if err != nil && strings.Contains(err.Error(), "recovery is in progress") {
+		return fail(standbyMsg)
+	}
+	if err != nil {
+		return fail("cannot open the pin store (check -store or -store-dsn, and that the store is initialised: walpin init)")
+	}
+	defer s.Close()
+	if _, err := s.Snapshot(ctx); err != nil {
+		return fail("the pin store opens but cannot be read: " + err.Error())
+	}
+	if *p.store.dsn == "" {
+		return check.SQLiteStore(*p.store.path)
+	}
+	info := check.StoreInfo{}
+	if c, err := pg.Open(ctx, pg.Config{BlueDSN: p.blue, GreenDSN: p.green,
+		Slots: map[pin.Cluster]string{pin.Blue: p.blueSlot, pin.Green: p.greenSlot}}); err == nil {
+		defer c.Close()
+		if st, err := obs.ReadStore(ctx, s, c); err == nil && st != nil {
+			info.Epoch, info.Records, info.RecordErrs = st.Epoch, st.Records, st.Errs
+		} else if err != nil && strings.Contains(err.Error(), "recovery is in progress") {
+			return fail(standbyMsg)
+		} else if err != nil {
+			return fail("cannot read the store's epoch: " + err.Error())
+		}
+	} else if st, err := obs.ReadStore(ctx, s, nil); err == nil && st != nil {
+		info.Epoch = st.Epoch
+	}
+	conn, err := pgx.Connect(ctx, *p.store.dsn)
+	if err != nil {
+		return fail("cannot connect to the pin store to read its standbys")
+	}
+	defer conn.Close(ctx)
+	read, err := check.ReadStore(ctx, conn)
+	if err != nil {
+		return fail("pin store state: " + err.Error())
+	}
+	read.Epoch, read.Records, read.RecordErrs = info.Epoch, info.Records, info.RecordErrs
+	return check.JudgeStore(read)
 }
 
 // parseBytes reads a size such as 0, 500000, 512MiB or 1GiB.

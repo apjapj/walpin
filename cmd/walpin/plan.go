@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apjapj/walpin/internal/pin"
 	"github.com/apjapj/walpin/internal/plan"
 	"github.com/apjapj/walpin/internal/ramp"
 )
@@ -21,7 +22,10 @@ func planCmd(args []string) int {
 	tenants := fs.String("tenants", envOr("WALPIN_TENANTS", ""), "comma-separated tenant names, as for the proxy (env WALPIN_TENANTS)")
 	tenantsFile := fs.String("tenants-file", envOr("WALPIN_TENANTS_FILE", ""), "file of tenant names, as for the proxy (env WALPIN_TENANTS_FILE)")
 	migration := fs.String("migration-id", "default", "the proxies' -migration-id: it decides the order")
-	steps := fs.String("steps", "1,5,25,50,100", "ramp percentages in the order you will set them, rising")
+	steps := fs.String("steps", "", "ramp percentages in the order you will set them (default 1,5,25,50,100; with -back 75,50,25,0)")
+	back := fs.Bool("back", false, "plan the way back to blue: the steps fall")
+	from := fs.Int("from", -1, "the ramp percentage in force now, which places tenants with no pin (default 0, or 100 with -back)")
+	store := addStoreFlags(fs)
 	rampFile := fs.String("ramp-file", "", "the proxies' ramp file: only its \"tenant = blue|green\" lines are used")
 	list := fs.Int("list", 5, "tenants named per step (0 names none, -1 all)")
 	asJSON := fs.Bool("json", false, "print JSON (every tenant named)")
@@ -39,7 +43,7 @@ func planCmd(args []string) int {
 		if msg != "" {
 			fmt.Fprintln(os.Stderr, "walpin plan:", msg)
 		}
-		fmt.Fprintln(os.Stderr, "usage: walpin plan (-tenants A,B | -tenants-file FILE) [-migration-id ID] [-steps 1,5,25,100] [-ramp-file FILE] [-list N] [-json] [-blue DSN -green DSN [check flags]]")
+		fmt.Fprintln(os.Stderr, "usage: walpin plan (-tenants A,B | -tenants-file FILE) [-migration-id ID] [-steps 1,5,25,100] [-back] [-from PCT] [-ramp-file FILE] [-store PATH | -store-dsn DSN] [-list N] [-json] [-blue DSN -green DSN [check flags]]")
 		return 2
 	}
 	// Not flag defaults: usage output would print them, passwords included.
@@ -56,6 +60,21 @@ func planCmd(args []string) int {
 	}
 	if (*blue == "") != (*green == "") {
 		return usage("give both -blue and -green, or neither")
+	}
+	if *store.dsn == "" {
+		*store.dsn = os.Getenv("WALPIN_STORE_DSN")
+	}
+	useStore := *store.path != "" || *store.dsn != ""
+	if useStore {
+		if err := store.check(); err != nil {
+			return usage(err.Error())
+		}
+	}
+	if *steps == "" {
+		*steps = "1,5,25,50,100"
+		if *back {
+			*steps = "75,50,25,0"
+		}
 	}
 	var names []string
 	if *tenantsFile != "" {
@@ -91,7 +110,31 @@ func planCmd(args []string) int {
 			return 2
 		}
 	}
-	pl, err := plan.Build(*migration, names, percents, cfg.Overrides)
+	if *from < 0 && *rampFile != "" && useStore {
+		// With a store the tenants that have no pin sit where the proxies' ramp puts them.
+		*from = cfg.Percent
+	}
+	opts := plan.Options{Migration: *migration, Tenants: names, Steps: percents, Overrides: cfg.Overrides, Back: *back, From: *from}
+	if useStore {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		s, err := store.open(ctx, 0)
+		if err == nil {
+			var snap pin.Snapshot
+			if snap, err = s.Snapshot(ctx); err == nil {
+				opts.Pins = snap.Pins
+				if opts.Pins == nil {
+					opts.Pins = []pin.PinInfo{}
+				}
+			}
+			s.Close()
+		}
+		cancel()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "walpin plan:", err)
+			return 1
+		}
+	}
+	pl, err := plan.Build(opts)
 	if err != nil {
 		return usage(err.Error())
 	}
@@ -117,23 +160,38 @@ func planCmd(args []string) int {
 	worst := runChecks(ctx, checkParams{
 		blue: *blue, green: *green, blueSlot: *blueSlot, greenSlot: *greenSlot,
 		proxyRole: *proxyRole, allowed: allowed, warnBytes: warnBytes,
-		blueStandby: *blueStandby, greenStandby: *greenStandby,
+		blueStandby: *blueStandby, greenStandby: *greenStandby, store: store, useStore: useStore,
 	})
 	return printVerdict(worst)
 }
 
 func printPlan(pl *plan.Plan, list int) {
-	fmt.Printf("walpin plan: migration id %q, %d tenants\n\n", pl.Migration, pl.Tenants)
+	way := "to green"
+	if pl.Back {
+		way = "back to blue"
+	}
+	fmt.Printf("walpin plan: migration id %q, %d tenants, moving %s from a ramp of %d%%\n\n", pl.Migration, pl.Tenants, way, pl.From)
 	if len(pl.StartGreen) > 0 {
-		fmt.Printf("fixed to green by the ramp file (already there before step 1): %s\n", join(pl.StartGreen, list))
+		fmt.Printf("fixed to green by the ramp file: %s\n", join(pl.StartGreen, list))
 	}
 	if len(pl.NeverMove) > 0 {
-		fmt.Printf("fixed to blue by the ramp file (never move): %s\n", join(pl.NeverMove, list))
+		fmt.Printf("fixed to blue by the ramp file: %s\n", join(pl.NeverMove, list))
 	}
-	if len(pl.StartGreen)+len(pl.NeverMove) > 0 {
-		fmt.Println()
+	if pd := pl.Pinned; pd != nil {
+		fmt.Printf("pinned in the store now: %d (%d on blue, %d on green)\n", pd.Total, pd.OnBlue, pd.OnGreen)
+		if len(pd.Waiting) > 0 {
+			fmt.Printf("  waiting for the other cluster to confirm a write: %d: %s\n", len(pd.Waiting), join(pd.Waiting, list))
+		}
+		if len(pd.InFlight) > 0 {
+			fmt.Printf("  with a transaction in flight: %d: %s\n", len(pd.InFlight), join(pd.InFlight, list))
+		}
 	}
-	fmt.Printf("%-5s %-6s %-9s %-9s %s\n", "step", "ramp", "moves", "on green", "tenants that move")
+	fmt.Printf("on green before step 1: %d\n\n", pl.StartGreenN)
+	col := "tenants that move to green"
+	if pl.Back {
+		col = "tenants that move back to blue"
+	}
+	fmt.Printf("%-5s %-6s %-9s %-9s %s\n", "step", "ramp", "moves", "on green", col)
 	for i, st := range pl.Steps {
 		fmt.Printf("%-5d %-6s %-9d %-9d %s\n", i+1, fmt.Sprintf("%d%%", st.Percent), len(st.Moves), st.OnGreen, join(st.Moves, list))
 	}

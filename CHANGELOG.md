@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.40.0 - 2026-12-15
+### Added
+- **`walpin plan` reads the pin store** (`-store` or `-store-dsn`): tenants already
+  pinned start from their pin's cluster, so a half-finished migration plans from
+  where it is; it counts pins waiting for a write to be confirmed and tenants with
+  a transaction in flight. `-from PCT` says the ramp now.
+- **`walpin plan -back`** plans the way back to blue: falling steps (default
+  75,50,25,0), the tenants that come back at each, and a reminder that green's
+  changes must reach blue.
+- **`walpin check` looks at the pin store** (`-store` or `-store-dsn`): that it
+  opens, which server it is, what each cluster recorded about it, and for
+  PostgreSQL its standbys (none, asynchronous, or synchronous but not
+  synchronised). Tried on a real primary with a synchronous standby, an
+  asynchronous one and none, and with the address of the standby.
+- `deploy/grafana/walpin-dashboard.json` and `deploy/prometheus/walpin-alerts.yml`.
+- `docs/patroni.md`: the pin store under Patroni, with three failovers under load
+  (29 to 30 s, 0 stale reads, no proxy restart).
+- Tests: `TestPlanBack`, `TestPlanFromPins`, `TestPlanReadsTheStore`,
+  `TestJudgeStore`.
+
 ## 0.39.0 - 2026-12-15
 ### Added
 - **`walpin plan`**: before a migration starts, which tenants each ramp step
