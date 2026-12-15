@@ -69,7 +69,11 @@ public class DriverTest {
     public static void main(String[] args) throws Exception {
         check("connect and driver metadata", () -> {
             try (Connection c = open("")) {
-                expect(c.getMetaData().getDatabaseMajorVersion(), 18);
+                // The driver must report the server's own major version, whichever one the clusters run.
+                try (Statement q = c.createStatement(); ResultSet v = q.executeQuery("SHOW server_version_num")) {
+                    v.next();
+                    expect(c.getMetaData().getDatabaseMajorVersion(), Integer.parseInt(v.getString(1)) / 10000);
+                }
                 try (ResultSet t = c.getMetaData().getColumns(null, "public", "items", null)) {
                     int n = 0;
                     while (t.next()) n++;
