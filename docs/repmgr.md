@@ -15,7 +15,8 @@ synchronous setting and asynchronous, and with the old primary returning.
 - **Use a witness (or a third node) and `primary_visibility_consensus=true`.** Tested by cutting the standby
   off from the primary for 40 s while the primary stayed up: without a witness the standby promoted itself and
   both nodes were primary after the partition healed; with a witness it stayed a standby. A plain kill still
-  promoted in 8 s with the witness present. The witness ran on the primary's host here; put it elsewhere.
+  promoted in 8 s with the witness present. The witness ran on the primary's host in the first runs and on a third machine in the later ones, with the same
+  result: the standby stayed a standby in the partition, and a plain kill still promoted (6.6 to 8.4 s).
 
 ## What to expect
 Kill of the primary to a promoted standby: **7.5 to 8.8 s** with `reconnect_attempts=3`,
@@ -36,16 +37,21 @@ repmgrd did not demote it; this is repmgr's documented manual step (`repmgr node
 node stopped). In the tests the proxy stayed up and nothing went stale, but a client or proxy that connects
 to the returned node would see old data: put the old node behind a fence (stop it, or keep it from taking
 connections) until it is rejoined, and let walpin's [epoch rules](pin-store.md#an-out-of-date-postgresql-store)
-be the last line, not the only one. Rejoining with `--force-rewind` failed in both attempts here
-(`pg_rewind: could not find previous WAL record`), which was not resolved.
+be the last line, not the only one. Rejoining it with `repmgr node rejoin --force-rewind` (after stopping PostgreSQL on it) worked in two runs, but only
+after `wal_keep_size=512MB` was set on both nodes: without it `pg_rewind` failed (`could not find previous WAL record`),
+because the old primary's restart recycled the WAL it needs. Set `wal_keep_size` (or archive WAL with a
+`restore_command`) before you need a rewind.
 
 With `synchronous_standby_names` set on **both** nodes the promoted node waited for a standby that did not
-exist: writes stopped at the failover and did not resume after the old node returned (it returned as a
-primary, not a standby), for the rest of the 90-s runs. repmgr does not manage the setting, so decide it
-for the node that will be promoted.
+exist: writes stopped at the failover and, with the old node returned as a second primary, did not resume for the
+rest of the 90-s runs. When the old node was rejoined as a standby (30 s after the kill, rejoin done 11 s later) writes
+resumed at once, 41 s after the kill. repmgr does not manage the setting, so decide it for the node that will be
+promoted, and have the rejoin in your runbook.
 
 PostgreSQL 19.0 gave the same result as 18: promoted in 8.3 and 8.3 s, writes back after 9 s, 0 stale reads.
 
 ## Not tested
-A planned switchover, a lagging standby, a witness on a separate site, repmgr versions other than 5.5.1. The rig is in loadlab,
+A planned switchover, a lagging standby, a partition that isolates the primary from both the standby and the witness
+(the majority side promotes while the old primary keeps running, which needs fencing), WAL archiving instead of
+`wal_keep_size`, repmgr versions other than 5.5.1. The rig is in loadlab,
 outside this repository.
