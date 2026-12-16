@@ -55,14 +55,16 @@ tenants, the store's primary killed 15 s into a 90 s run:
 | Manual promotion (a script) | about 8 s | 0 to 3 / 13 to 16 | 0 |
 | CloudNativePG 1.31.0, pod deleted | 3.4 to 4.3 s by the cluster status; clients wrote again after 7 to 10 s (measured in the switchover and two-lost runs) | 0 to 5 / 11 to 16 | 0 |
 | repmgr 5.5.1 | 8 to 9 s | 0 to 7 / 9 to 16 | 0 |
+| repmgr 5.5.1, three nodes, two witnesses, quorum sync | writes above 100 a second again after 10 to 11 s | 0 to 5 / 11 to 16 | 0 |
 | Patroni 4.1.6 (`ttl: 30`) | 29 to 30 s | 24 to 29 / 51 to 56 | 0 |
 | pg_auto_failover 2.2, default timers (PostgreSQL 17) | 51 s in the run measured (promoted at 21 s in all three) | 51 to 54 / 106 to 109 | 0 |
 | pg_auto_failover 2.2, timers shortened | 10 to 12 s (promoted in 5 to 11 s) | 1 to 13 / 15 to 23 | 0 |
 | CloudNativePG, a whole node lost | 64 to 75 s by the cluster status, once 394 s | 72 to 80 / 144 to 179 | 0 |
 
-The old primary returning did not change the picture in any of the tools: Patroni rejoined it as a standby;
-pg_auto_failover and repmgr brought it back as a second primary on its old timeline (see their pages), which
-matters to anyone who can still reach it. Two things to take from the table. First, **the stale reads column is the point of
+The old primary returning did not stall the running proxy or make a read stale in any of the tools: Patroni
+rejoined it as a standby, while pg_auto_failover and repmgr brought it back as a second primary on its old timeline.
+With repmgr, about 30 seconds after the return every *new* connection made with the store's connection string went to
+that second primary, because it was listed first and accepted writes. A restarted proxy could end up on it. Two things to take from the table. First, **the stale reads column is the point of
 walpin and it stayed at zero in every run**, so data was never wrong. Second, the
 "failed" columns are the cost, and they are counted per run of 90 seconds, not per
 failover: a longer or busier load fails more. Treat the figures as the order of
@@ -82,7 +84,13 @@ magnitude for a tool and a configuration like these, not as a promise for yours.
    make a charge or an email idempotent ([limits](limits.md)).
 4. **Pick a store setup that fails over quickly**, and give the store its own host or
    fast disk. A slow disk cost throughput as well as failover time in the CloudNativePG test.
-5. **Say what you mean.** "No stale reads, no lost writes, no errors from the move"
+5. **Decide what happens to the old primary.** Rejoin it straight away, fence it, or at least list the nodes in the
+   connection string in the order you want new connections to prefer. With repmgr, keep enough WAL (`wal_keep_size`)
+   for `node rejoin --force-rewind`. Cutting a primary off from its standby and witness left two primaries unless it
+   was fenced, and the fence only fired with a short `wal_sender_timeout` ([repmgr](repmgr.md)).
+6. **If you use synchronous replication, have two standbys.** With one, losing it stops commits, and after a failover
+   the promoted node waits for a standby that may not exist. A quorum over two standbys kept writing.
+7. **Say what you mean.** "No stale reads, no lost writes, no errors from the move"
    is what the tests support. "No downtime" is not, for as long as the pin store can
    fail over.
 

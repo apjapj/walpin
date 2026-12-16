@@ -2,6 +2,8 @@
 
 ## 0.40.1 - 2026-12-15
 ### Added
+- `docs/repmgr.md` and `docs/downtime.md`: three nodes with two witnesses and quorum synchronous replication,
+  fencing, the old primary returning and lagging standbys.
 - `docs/cloudnativepg.md`: the pin store under CloudNativePG, three primary-pod
   deletions under load (new primary in 3.4 to 4.3 s, 0 stale reads, no proxy restart); also `required`
   durability, the proxy in a pod, PostgreSQL 19.0, and a lost node (65 to 75 s, once 394 s); `docs/repmgr.md` (8 s) and
