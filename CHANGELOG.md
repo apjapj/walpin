@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.40.3 - 2026-12-16
+### Fixed
+- `dev/check-pgproxy.sh` said "up to date" while upstream had commits past the pinned release, because it compared
+  release tags only. It now reports them.
+
 ## 0.40.2 - 2026-12-16
 ### Fixed
 - The optional patch `docs/patches/pg-proxy-retryable-begin.patch`: it allocated memory on every client message,

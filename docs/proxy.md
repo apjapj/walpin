@@ -8,7 +8,7 @@ up, so a tenant moved from blue to green reads its own writes at every step.
 
 It is built on [DataDog/pg-proxy](https://github.com/DataDog/pg-proxy)
 (Apache-2.0), pinned to a release (v0.1.0 since walpin 0.36.0; before that a commit).
-`dev/check-pgproxy.sh` says whether upstream has a newer one, see
+`dev/check-pgproxy.sh` says whether upstream has a newer release or untagged commits, see
 [Updating the library](#updating-the-library).
 
 ## Use
@@ -681,7 +681,7 @@ the transaction gets a retryable error).
 
 ## Updating the library
 Run `dev/check-pgproxy.sh` now and then (`dev/test-all.sh` does) (it asks the upstream
-repository, read-only, and always exits 0; set `PGPROXY_REMOTE` to use a mirror). To upgrade: `go get
+repository, read-only, reports a newer release or untagged commits, and exits 0 when it can reach it; set `PGPROXY_REMOTE` to use a mirror). To upgrade: `go get
 github.com/DataDog/pg-proxy@<version>`, diff `pkg/session` and `pkg/link` against
 the old version (walpin relies on `Acquire`, `Link.Conn()`, `Idle()`,
 `ForceClose()` and on how a failed `Acquire` closes the session), run the proxy
