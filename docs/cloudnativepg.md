@@ -84,6 +84,9 @@ node cost both throughput (about 200 to 54 writes a second) and failover time (2
 3.5 s); with synchronous commits the proxy's pins are as slow as the disk. The `required` case was tested
 only for a short window: it shows commits wait for a standby, not what happens if none returns.
 
+## Proxy settings used
+The proxy ran with `-lease-ttl 60s` (the default is 10 s) and the default `-begin-wait` of 5 s. With the default lease, a store outage longer than 10 s would have fenced the proxy and it would have had to be started again; that was not tested. See [what "no downtime" means](downtime.md).
+
 ## Not tested
 Losing all instances; a node with a failing disk (rather than a slow one); a lagging replica
 without paused replay; CloudNativePG versions other than 1.31.0. Rig, results and the failed first

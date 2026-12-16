@@ -67,8 +67,16 @@ The failed operations were the sessions that waited longer than `-begin-wait`
 while no node was leader. Everything the clients saw acknowledged was on blue
 afterwards, none twice, and the proxy was not restarted.
 
+## Proxy settings used
+The proxy ran with `-lease-ttl 60s` (the default is 10 s) and the default `-begin-wait` of 5 s. With the default lease, a store outage longer than 10 s would have fenced the proxy and it would have had to be started again; that was not tested. See [what "no downtime" means](downtime.md).
+
+## When the old leader returns
+Two more runs restarted the killed leader 45 s after the kill, with the new leader already serving: it
+rejoined as a streaming synchronous standby on the new timeline, with no effect on the load (0 stale reads,
+no proxy restart), as Patroni's `use_pg_rewind` intends.
+
 ## Not tested
-The old leader returning and being rewound; a planned switchover; losing etcd
+The old leader returning at other moments (a returning node with a lot of divergence); a planned switchover; losing etcd
 (Patroni demotes the leader when it cannot reach the store, which stops the pin
 store too); asynchronous or strict synchronous mode; a replica lagging behind;
 Patroni versions other than 4.1.6. The rig is in loadlab, outside this

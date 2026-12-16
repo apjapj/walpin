@@ -1,5 +1,7 @@
 # Runbook: choosing `-begin-wait` and rehearsing a pin-store failover
 
+See also [what "no downtime" does and does not mean](downtime.md).
+
 **Who this is for:** whoever runs the proxy and its [pin store](pin-store.md).
 **What it protects:** client sessions during a short failure of the pin store (or
 of a cluster's connections). **What it does not:** the proxy is fenced if the

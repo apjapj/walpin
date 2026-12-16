@@ -192,6 +192,7 @@ behind `walpin proxy`. See [PgBouncer](docs/pgbouncer.md).
 - [Reaper](docs/reaper.md)
 - [Runner](docs/runner.md)
 - [Proxy](docs/proxy.md)
+- [What "no downtime" does and does not mean](docs/downtime.md)
 - [The pin store under Patroni](docs/patroni.md)
 - [The pin store under CloudNativePG](docs/cloudnativepg.md)
 - [The pin store under repmgr](docs/repmgr.md)

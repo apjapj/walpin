@@ -5,7 +5,9 @@
 - `docs/cloudnativepg.md`: the pin store under CloudNativePG, three primary-pod
   deletions under load (new primary in 3.4 to 4.3 s, 0 stale reads, no proxy restart); also `required`
   durability, the proxy in a pod, PostgreSQL 19.0, and a lost node (65 to 75 s, once 394 s); `docs/repmgr.md` (8 s) and
-  `docs/pg-auto-failover.md` (21 s to promotion, 51 s to writes).
+  `docs/pg-auto-failover.md` (21 s to promotion, 51 s to writes; 10 to 12 s with shortened
+  timers); the old primary returning (Patroni, repmgr, pg_auto_failover), a repmgr witness, repmgr on
+  PostgreSQL 19; `docs/downtime.md`, on what "no downtime" does and does not mean.
 
 ## 0.40.0 - 2026-12-15
 ### Added

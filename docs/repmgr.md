@@ -1,8 +1,8 @@
 # The PostgreSQL pin store under repmgr
 
 [repmgr](https://www.repmgr.org/) with `repmgrd` promotes a standby when the primary stops
-answering. Tried with repmgr 5.5.1 and PostgreSQL 18: two nodes, no witness, two runs with a
-synchronous setting and two asynchronous.
+answering. Tried with repmgr 5.5.1 and PostgreSQL 18 and 19: two nodes, with and without a witness, with a
+synchronous setting and asynchronous, and with the old primary returning.
 
 ## What to set
 - Automatic failover needs `repmgrd` on the standby with `failover=automatic`; list both nodes in the
@@ -12,7 +12,10 @@ synchronous setting and two asynchronous.
   if you set it after cloning. After a promotion the new primary must have its own setting that names
   a standby that exists, otherwise commits wait or (if unset) are asynchronous. Decide this on
   purpose, and check the new primary with `walpin check -store-dsn ...` after every failover.
-- A third node or witness is the usual advice against a split decision; two nodes were tested.
+- **Use a witness (or a third node) and `primary_visibility_consensus=true`.** Tested by cutting the standby
+  off from the primary for 40 s while the primary stayed up: without a witness the standby promoted itself and
+  both nodes were primary after the partition healed; with a witness it stayed a standby. A plain kill still
+  promoted in 8 s with the witness present. The witness ran on the primary's host here; put it elsewhere.
 
 ## What to expect
 Kill of the primary to a promoted standby: **7.5 to 8.8 s** with `reconnect_attempts=3`,
@@ -24,7 +27,25 @@ In the "synchronous" runs the setting existed only on the old primary, so the pr
 effect asynchronous and carried on; what a correctly configured pair does after a promotion
 was not measured.
 
+## Proxy settings used
+The proxy ran with `-lease-ttl 60s` (the default is 10 s) and the default `-begin-wait` of 5 s. With the default lease, a store outage longer than 10 s would have fenced the proxy and it would have had to be started again; that was not tested. See [what "no downtime" means](downtime.md).
+
+## When the old primary returns
+It came back as a **second primary** on its old timeline, flagged `!` by `repmgr cluster show`, and
+repmgrd did not demote it; this is repmgr's documented manual step (`repmgr node rejoin`, which needs the
+node stopped). In the tests the proxy stayed up and nothing went stale, but a client or proxy that connects
+to the returned node would see old data: put the old node behind a fence (stop it, or keep it from taking
+connections) until it is rejoined, and let walpin's [epoch rules](pin-store.md#an-out-of-date-postgresql-store)
+be the last line, not the only one. Rejoining with `--force-rewind` failed in both attempts here
+(`pg_rewind: could not find previous WAL record`), which was not resolved.
+
+With `synchronous_standby_names` set on **both** nodes the promoted node waited for a standby that did not
+exist: writes stopped at the failover and did not resume after the old node returned (it returned as a
+primary, not a standby), for the rest of the 90-s runs. repmgr does not manage the setting, so decide it
+for the node that will be promoted.
+
+PostgreSQL 19.0 gave the same result as 18: promoted in 8.3 and 8.3 s, writes back after 9 s, 0 stale reads.
+
 ## Not tested
-The old primary returning (`repmgr node rejoin`), a witness, a planned switchover, a lagging
-standby, PostgreSQL versions other than 18, repmgr versions other than 5.5.1. The rig is in loadlab,
+A planned switchover, a lagging standby, a witness on a separate site, repmgr versions other than 5.5.1. The rig is in loadlab,
 outside this repository.
