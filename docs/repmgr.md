@@ -103,5 +103,18 @@ on every data node (repmgr does not manage the setting, so put it everywhere):
   `wal_sender_timeout=10s` it was stopped about 20 s in and writes were back 23 s after the cut (1 run each).
 
 A second witness changed nothing we could measure; it only matters if the first is on the side of a partition you
-have to tolerate. Not tried: a partition that splits the standbys from each other, lagging standbys, old-node return with
-three nodes.
+have to tolerate. Not tried: a partition that splits the standbys from each other.
+
+### The old node returning, and lagging standbys, with three nodes
+
+- **The old primary returns (2 runs):** it came back as a second read-write primary on its old timeline, flagged but not
+  demoted. The running proxy stayed on the promoted node, but every *new* connection made with the store's connection
+  string landed on the returned node about 30 s later, because it is listed first and answers read-write. List the nodes
+  in the order you want clients to prefer, or rejoin the returned node straight away.
+- **Rejoin (2 runs):** `repmgr node rejoin --force-rewind` (PostgreSQL stopped first, `wal_keep_size=512MB`) worked both
+  times and the node streamed again as a quorum standby; new connections went back to the promoted node.
+- **A standby with replay paused (2 runs, about 5 MB unreplayed):** promotion was not held up; the node replayed what it
+  had received and became primary in 7.5 s, writes above 100 a second again after 8 to 10 s.
+- **A standby cut off from the primary (3 runs):** the other standby, with more WAL, was promoted instead of the higher
+  priority one, in about 7.5 s with writes back after 10 s, and the lagging node re-followed it. No stale reads in any
+  run. Priority only decides between nodes with the same WAL position.
