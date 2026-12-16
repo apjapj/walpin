@@ -86,3 +86,22 @@ both nodes:
 - **Synchronous standby names on both nodes, no fencing:** the clients stayed with the stalled old primary until the
   heal (71 failed writes), even though the promoted node was reachable, because the old primary is listed first. List the
   standby first or fence.
+
+## More standbys and more witnesses
+
+Run with three data nodes (primary, two standbys) and two witnesses, and `synchronous_standby_names = 'ANY 1 (n1,n2,n4)'`
+on every data node (repmgr does not manage the setting, so put it everywhere):
+
+- **Kill the primary (4 runs):** a standby was promoted in 8 to 9 s, the other standby followed it without help, and writes
+  were above 100 a second again 10 to 11 s after the kill, with 0 to 5 failed writes and 0 stale reads. The same setting
+  with only two nodes never resumed (the old node could not come back as a standby in time), so a second standby is what
+  makes a synchronous setting usable with repmgr.
+- **Losing one standby:** no stall at all (1 run, 0 failed writes). With one standby the same loss stops synchronous commits.
+- **Primary isolated from everything else:** a standby on the majority side promoted. Which one is not guaranteed:
+  repmgr compares WAL position before priority, and here the lower-priority node won. The isolated primary stalled
+  (no synchronous standby) and clients that list it first stayed on it until the partition healed; with fencing and
+  `wal_sender_timeout=10s` it was stopped about 20 s in and writes were back 23 s after the cut (1 run each).
+
+A second witness changed nothing we could measure; it only matters if the first is on the side of a partition you
+have to tolerate. Not tried: a partition that splits the standbys from each other, lagging standbys, old-node return with
+three nodes.
