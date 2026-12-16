@@ -51,7 +51,26 @@ promoted, and have the rejoin in your runbook.
 PostgreSQL 19.0 gave the same result as 18: promoted in 8.3 and 8.3 s, writes back after 9 s, 0 stale reads.
 
 ## Not tested
-A planned switchover, a lagging standby, a partition that isolates the primary from both the standby and the witness
-(the majority side promotes while the old primary keeps running, which needs fencing), WAL archiving instead of
+A planned switchover, a lagging standby, WAL archiving instead of
 `wal_keep_size`, repmgr versions other than 5.5.1. The rig is in loadlab,
 outside this repository.
+
+## When the primary is isolated from both the standby and the witness
+
+Cutting the primary off from the standby and the witness for 40 s (witness on a third machine, clients and proxy
+staying with the primary):
+
+- **Asynchronous, no fencing:** the standby promoted on the majority side and the old primary kept accepting writes.
+  After the partition healed there were two primaries, `repmgr cluster show` flagged the promoted one (`!`), and
+  repmgrd demoted nobody. The proxy never left the old primary, so there were no failed writes and no stale reads, but
+  anything that connected to the other side would have seen a different pin store.
+- **Fencing with `child_nodes_disconnect_command`** (`pg_ctl -m immediate stop`, `child_nodes_disconnect_timeout=10`)
+  did not fire inside 40 s with the default `wal_sender_timeout` of 60 s, because the primary kept the lost standby's
+  walsender. With `wal_sender_timeout=10s` the old primary was stopped about 20 s into the partition. Add the two
+  timeouts together when you size it.
+- **Synchronous standby names on both nodes:** the isolated primary stopped committing at once (no synchronous standby
+  reachable), 3,400 writes then 77 to 79 failed writes until the partition healed. It fences itself by stalling, at the
+  price of the stall.
+
+In this rig the same firewall rules also cut the proxy off from the promoted node, so a fenced primary meant no writes
+until the heal. In a real network the proxy would reconnect to the new primary after the fence.
