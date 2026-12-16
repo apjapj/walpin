@@ -184,6 +184,7 @@ behind `walpin proxy`. See [PgBouncer](docs/pgbouncer.md).
 - [Design](docs/design.md)
 - [Use cases](docs/use-cases.md)
 - [Limits: what is and is not supported](docs/limits.md)
+- [Next steps and ideas](docs/next-steps.md)
 - [Production readiness checklist](docs/production-readiness.md)
 - [Test plan](docs/test-plan.md)
 - [Examples](docs/examples.md)
