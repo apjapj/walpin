@@ -32,6 +32,12 @@ type Clusters struct {
 	pools map[pin.Cluster]*pgxpool.Pool
 	slots map[pin.Cluster]string
 	lock  time.Duration
+	// caughtUp holds what replication must reach before a new pin store
+	// timeline runs. Only the runner's pass uses it.
+	caughtUp struct {
+		epoch pin.Epoch
+		at    map[pin.Cluster]pin.LSN
+	}
 }
 
 // Open connects to both clusters and fails if either is unreachable.

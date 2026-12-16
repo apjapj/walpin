@@ -19,6 +19,5 @@ Not promises and not a schedule. What is tested today is in [limits](limits.md) 
 
 - A way for pg-proxy to refuse a request without closing the session, to be offered upstream. walpin carries it as an
   [optional patch](patches/pg-proxy-retryable-begin.patch).
-- Not tested: the moment between a pin store promotion and the runner recording it ([pin store](pin-store.md)); quorum
-  setups in the stale-read check of a split.
+- Not tested: quorum setups in the stale-read check of a split.
 - Two proxies with separate pin stores on the same clusters can block each other's drains. Proxies must share a store.

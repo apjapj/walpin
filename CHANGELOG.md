@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.40.5 - 2026-12-16
+### Fixed
+- Stale reads after a pin store failover in which the old server kept running: the new store lacked the pins and
+  positions of transactions made on the old one after the promotion. The runner now lets the new timeline run only
+  once replication has caught up in both directions, and releases no pin before that. After a store failover, a
+  broken replication link therefore stops all transactions until it is repaired.
+
 ## 0.40.4 - 2026-12-16
 ### Added
 - `docs/patroni.md`: Patroni 5.0.0 on PostgreSQL 16, 18 and 19, synchronous and strict mode, and what it does with

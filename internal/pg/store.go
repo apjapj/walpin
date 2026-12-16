@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -17,6 +18,12 @@ import (
 // it cannot diverge from what an older store still allows on the other cluster.
 // It returns pin.ErrStaleStore if either cluster has seen a newer or another
 // store.
+//
+// Before a newer timeline is let run for the first time, each cluster must have
+// confirmed everything the other held once no transaction of the older one was
+// left. A newer store may lack the pins and positions of transactions that the
+// old one recorded after the promotion. Until then nothing is settled, and the
+// next call tries again.
 func (c *Clusters) RecordStore(ctx context.Context, e pin.Epoch) error {
 	var errs []error
 	for _, cl := range []pin.Cluster{pin.Blue, pin.Green} {
@@ -46,12 +53,68 @@ func (c *Clusters) RecordStore(ctx context.Context, e pin.Epoch) error {
 			return fmt.Errorf("%s: waiting for transactions of the old pin store: %w", cl, err)
 		}
 	}
+	if !c.Settled(ctx, e) {
+		if err := c.awaitReplication(ctx, e); err != nil {
+			return err
+		}
+	}
 	for _, cl := range []pin.Cluster{pin.Blue, pin.Green} {
 		if _, err := c.pools[cl].Exec(ctx, "SELECT walpin.settle_store($1, $2)", e.System, e.Timeline); err != nil {
 			errs = append(errs, fmt.Errorf("%s: settling the pin store: %w", cl, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// awaitReplication waits, up to the lock timeout, for both directions to reach
+// the positions read at the first call for e. They are kept, so that a slow
+// confirmation is not chasing a moving position.
+func (c *Clusters) awaitReplication(ctx context.Context, e pin.Epoch) error {
+	sides := []pin.Cluster{pin.Blue, pin.Green}
+	if c.caughtUp.epoch != e {
+		at := map[pin.Cluster]pin.LSN{}
+		for _, cl := range sides {
+			lsn, err := c.CurrentLSN(ctx, cl)
+			if err != nil {
+				return fmt.Errorf("%s: reading the position: %w", cl, err)
+			}
+			at[cl] = lsn
+		}
+		c.caughtUp.epoch, c.caughtUp.at = e, at
+	}
+	deadline := time.Now().Add(c.lock)
+	for _, cl := range sides {
+		for {
+			lsn, err := c.Confirmed(ctx, cl)
+			if err != nil {
+				return fmt.Errorf("%s: waiting for replication: %w", cl, err)
+			}
+			if lsn >= c.caughtUp.at[cl] {
+				break
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("%s: waiting for replication to reach %v after the pin store failover, confirmed %v", cl, c.caughtUp.at[cl], lsn)
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}
+	return nil
+}
+
+// Settled reports whether either cluster has let e run. Replication had then
+// caught up.
+func (c *Clusters) Settled(ctx context.Context, e pin.Epoch) bool {
+	for _, cl := range []pin.Cluster{pin.Blue, pin.Green} {
+		r, err := c.StoreRecord(ctx, cl, e.Timeline)
+		if err == nil && r.Recorded && r.System == e.System && r.Settled >= e.Timeline {
+			return true
+		}
+	}
+	return false
 }
 
 // StoreRecord reads what a cluster has recorded about the pin store, and how

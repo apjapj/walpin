@@ -45,20 +45,26 @@ type Config struct {
 // StoreRecorder records the pin store's epoch on both clusters.
 type StoreRecorder interface {
 	RecordStore(ctx context.Context, e pin.Epoch) error
+	// Settled reports whether a cluster has already let e run.
+	Settled(ctx context.Context, e pin.Epoch) bool
 }
 
 // record returns the error of recording the store's epoch, if there is one to
-// record.
-func record(ctx context.Context, cfg Config) error {
+// record, and whether pins must be held: until the epoch is let run, the store
+// may lack pins and positions.
+func record(ctx context.Context, cfg Config) (hold bool, err error) {
 	es, ok := cfg.Store.(pin.Epochal)
 	if !ok || cfg.Recorder == nil {
-		return nil
+		return false, nil
 	}
 	e, err := es.Epoch(ctx)
 	if err != nil {
-		return err
+		return true, err
 	}
-	return cfg.Recorder.RecordStore(ctx, e)
+	if err := cfg.Recorder.RecordStore(ctx, e); err != nil {
+		return !cfg.Recorder.Settled(ctx, e), err
+	}
+	return false, nil
 }
 
 // Pruner removes records that no longer protect anything.
@@ -73,25 +79,33 @@ type Result struct {
 	Err      error
 	// Stale means the runner reached an out-of-date store and did nothing.
 	Stale bool
+	// Held means the store's timeline is not recorded yet, so no pin was
+	// released.
+	Held bool
 }
 
-// Pass runs one release pass and one reap pass. Both always run, so a failure
-// in one does not stop the other.
+// Pass runs one release pass and one reap pass. A failure in one does not stop
+// the other. Neither runs on a store whose timeline no cluster has let run.
 func Pass(ctx context.Context, cfg Config) Result {
 	var r Result
 	var errs []error
 	unrecorded := false
-	if err := record(ctx, cfg); errors.Is(err, pin.ErrStaleStore) {
+	hold, err := record(ctx, cfg)
+	if errors.Is(err, pin.ErrStaleStore) {
 		// Condemning from an old store would fence live proxies.
 		return Result{Err: err, Stale: true}
 	} else if err != nil {
 		// A cluster being down must not stop the other side's releases.
 		errs, unrecorded = append(errs, err), true
 	}
-	n, err := release.Once(ctx, cfg.Store, cfg.Positions)
-	r.Released = n
-	if err != nil {
-		errs = append(errs, fmt.Errorf("release: %w", err))
+	if hold {
+		r.Held = true
+	} else {
+		n, err := release.Once(ctx, cfg.Store, cfg.Positions)
+		r.Released = n
+		if err != nil {
+			errs = append(errs, fmt.Errorf("release: %w", err))
+		}
 	}
 	// Reaping fences proxies, so not while the store's standing is unknown.
 	m, err := 0, error(nil)
@@ -155,7 +169,7 @@ func Run(ctx context.Context, cfg Config) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if dr != nil && !r.Stale {
+		if dr != nil && !r.Stale && !r.Held {
 			if err := dr.pass(ctx, cfg.Store, cfg.Positions, logf); err != nil {
 				r.Err = errors.Join(r.Err, err)
 			}

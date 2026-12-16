@@ -3,6 +3,7 @@
 package proxy_test
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -52,6 +53,12 @@ func TestStatusAndMetrics(t *testing.T) {
 	if _, err := e.pools["green"].Exec(e.ctx, "ALTER SUBSCRIPTION from_blue DISABLE"); err != nil {
 		t.Fatal(err)
 	}
+	// Later tests need it: the context of setup is over by cleanup time.
+	t.Cleanup(func() {
+		if _, err := e.pools["green"].Exec(context.Background(), "ALTER SUBSCRIPTION from_blue ENABLE"); err != nil {
+			t.Error(err)
+		}
+	})
 	// Whichever cluster the ramp picks, the write pins the tenant there; the
 	// slot of the other cluster is the one that has to confirm.
 	if _, err := c.Exec(e.ctx, "INSERT INTO customers VALUES ('statusT', 'x') ON CONFLICT (tenant) DO UPDATE SET address = 'x'"); err != nil {

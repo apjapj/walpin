@@ -153,10 +153,18 @@ on **both** clusters. So:
   ends. The runner logs that it is waiting.
 - With one cluster down, the other does not serve either.
 
+**After a failover, replication must catch up first.** Before the new timeline
+is let run, once no older transaction is left, the runner waits until each
+cluster has confirmed everything the other held. Writes that the old server's
+proxies made after the promotion are then on both sides, whether or not the new
+store knows of them. Until then no transaction starts and no pin is released or
+drained. So a broken replication link, or a cluster that is down, keeps the
+migration stopped after a store failover until it is repaired. The runner logs
+`waiting for replication`. Before 0.40.5, an old server that had not been stopped
+gave stale reads this way in a test on PostgreSQL 16, 18 and 19.
+
 **Not covered:**
 
-- Pins the old server accepts after the promotion and before the runner has
-  recorded the new one.
 - Two standbys promoted from the same point, which can share a timeline.
 - A restore from backup: recovery raises the timeline, so old data looks new.
 - Pins lost by asynchronous replication.

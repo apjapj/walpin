@@ -114,8 +114,13 @@ func TestStaleStoreIsRefused(t *testing.T) {
 	if err := open.Commit(e.ctx); err != nil {
 		t.Fatal(err)
 	}
-	if r := pass(current); r.Err != nil {
-		t.Fatalf("record after commit: %+v", r)
+	// Nor does it run before both clusters have each other's writes, which a
+	// later pass finds.
+	for r := pass(current); r.Err != nil; r = pass(current) {
+		if e.ctx.Err() != nil || !r.Held {
+			t.Fatalf("record after commit: %+v", r)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 	a = connectWhenUp(t, e, newAddr, "acme")
 	if _, err := a.Exec(e.ctx, "SELECT 1"); err != nil {
