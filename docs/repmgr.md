@@ -51,8 +51,7 @@ promoted, and have the rejoin in your runbook.
 PostgreSQL 19.0 gave the same result as 18: promoted in 8.3 and 8.3 s, writes back after 9 s, 0 stale reads.
 
 ## Not tested
-A planned switchover, a lagging standby, WAL archiving instead of
-`wal_keep_size`, repmgr versions other than 5.5.1. The rig is in loadlab,
+A planned switchover, a lagging standby, repmgr versions other than 5.5.1. The rig is in loadlab,
 outside this repository.
 
 ## When the primary is isolated from both the standby and the witness
@@ -103,7 +102,7 @@ on every data node (repmgr does not manage the setting, so put it everywhere):
   `wal_sender_timeout=10s` it was stopped about 20 s in and writes were back 23 s after the cut (1 run each).
 
 A second witness changed nothing we could measure; it only matters if the first is on the side of a partition you
-have to tolerate. Not tried: a partition that splits the standbys from each other.
+have to tolerate. 
 
 ### The old node returning, and lagging standbys, with three nodes
 
@@ -118,3 +117,29 @@ have to tolerate. Not tried: a partition that splits the standbys from each othe
 - **A standby cut off from the primary (3 runs):** the other standby, with more WAL, was promoted instead of the higher
   priority one, in about 7.5 s with writes back after 10 s, and the lagging node re-followed it. No stale reads in any
   run. Priority only decides between nodes with the same WAL position.
+
+### A proxy restarted, or a second one, during a partition
+
+With the primary cut off and the standby promoted (two nodes, asynchronous):
+
+- **A restarted proxy goes to whichever node is listed first and accepts writes.** With the old primary listed first it
+  registered there; with the promoted node first, there. Each restart cost 63 to 103 failed writes.
+- **Two proxies on the two sides both served**, each writing its own pin store, and nothing complained.
+- **With a runner on the promoted side** it recorded the new timeline on blue and green and the proxy on the old store
+  was refused and exited within about a second (3 runs). Run the runner, and supervise proxies so that one that exits is noticed.
+
+The test clusters here are not replicated, so these runs show who was refused, not whether split reads would be stale.
+
+### Standbys that cannot see each other
+
+With three nodes and two witnesses split evenly (one standby and one witness on each side) and the primary then killed,
+**neither side promoted**, and repmgrd did not retry in the 90 seconds after the network healed: an operator has to act.
+With one witness, on one side, that side promoted. Use an odd number of voters.
+
+### Rejoining from a WAL archive
+
+`repmgr node rejoin --force-rewind` does not use `restore_command`, so archiving alone does not help it. This worked
+twice with `wal_keep_size=0`: stop PostgreSQL on the returned node, run
+`pg_rewind --restore-target-wal -R --source-server=...`, start PostgreSQL, then `repmgr standby register --force`.
+Do not run `node rejoin --force-rewind` after the manual rewind: in our test it wrote WAL the new primary did not have,
+and the node sat there looking like a standby while receiving nothing. Check that new data actually arrives.
