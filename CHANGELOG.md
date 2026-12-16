@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.40.2 - 2026-12-16
+### Fixed
+- The optional patch `docs/patches/pg-proxy-retryable-begin.patch`: it allocated memory on every client message,
+  with or without a rejection, and a rejected request left its trace span open. Builds without the patch were not
+  affected.
+
 ## 0.40.1 - 2026-12-15
 ### Added
 - `docs/repmgr.md` and `docs/downtime.md`: three nodes with two witnesses and quorum synchronous replication,

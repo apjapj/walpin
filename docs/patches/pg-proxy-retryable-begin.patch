@@ -1,6 +1,6 @@
---- a/pkg/session/session.go	2026-12-12 15:16:31.927256013 +0000
-+++ b/pkg/session/session.go	2026-12-12 15:16:39.211964813 +0000
-@@ -460,6 +460,18 @@
+--- a/pkg/session/session.go
++++ b/pkg/session/session.go
+@@ -460,6 +460,29 @@ func NewClientDisconnectedError(err error) error {
  
  type clientDisconnectedError = ClientDisconnectedError
  
@@ -16,21 +16,32 @@
 +func (e *RejectError) Error() string { return e.Message }
 +func (e *RejectError) Unwrap() error { return e.Cause }
 +
++// asReject returns the RejectError in err's chain, or nil. Call it only on a
++// non-nil error: errors.As makes its target escape, and the message path is
++// allocation-budgeted.
++func asReject(err error) *RejectError {
++	var rejected *RejectError
++	if errors.As(err, &rejected) {
++		return rejected
++	}
++	return nil
++}
++
  // SessionObservabilityValues is a struct that holds session values helpful for o11y
  type SessionObservabilityValues struct {
  	traceState          *query.TraceState
-@@ -741,6 +753,10 @@
+@@ -741,6 +764,10 @@ func (s *Session) handleOneMessage(msg pgproto3.FrontendMessage) error {
  	s.recordMessageStarted(message)
  
  	handleErr := s.handleClientMessage(msg)
-+	var rejected *RejectError
-+	if errors.As(handleErr, &rejected) && !s.clientDisconnected.Load() {
++	if handleErr != nil && !s.clientDisconnected.Load() && asReject(handleErr) != nil {
++		s.obsVals.traceState.FinishRootTrace(handleErr)
 +		return handleErr // answered by receiveAndHandleMessage; the session goes on
 +	}
  	if handleErr != nil {
  		// Safety net: if the client monitor detected a disconnect and the error
  		// wasn't already classified (e.g. from Flush rather than Receive), wrap
-@@ -829,10 +845,17 @@
+@@ -829,10 +856,17 @@ func (s *Session) handleTransaction(initialMsg pgproto3.FrontendMessage) error {
  func (s *Session) rejectWithLoadShedding(msg pgproto3.FrontendMessage) error {
  	pgproxy.Logger().Debug("query rejected by load shedding", "session_id", s.pid)
  	s.recordLoadSheddingRejected()
@@ -50,13 +61,14 @@
  	})
  	if isExtendedQueryMessage(msg) {
  		s.setDiscardUntilSync(true)
-@@ -927,6 +950,10 @@
+@@ -927,6 +961,11 @@ func (s *Session) receiveAndHandleMessage() error {
  	if lsErr != nil {
  		return s.rejectWithLoadShedding(msg)
  	}
-+	var rejected *RejectError
-+	if errors.As(fnErr, &rejected) && !s.clientDisconnected.Load() {
-+		return s.rejectWith(msg, rejected.Code, rejected.Message)
++	if fnErr != nil && !s.clientDisconnected.Load() {
++		if rejected := asReject(fnErr); rejected != nil {
++			return s.rejectWith(msg, rejected.Code, rejected.Message)
++		}
 +	}
  	return fnErr
  }
