@@ -124,11 +124,14 @@ With the primary cut off and the standby promoted (two nodes, asynchronous):
 
 - **A restarted proxy goes to whichever node is listed first and accepts writes.** With the old primary listed first it
   registered there; with the promoted node first, there. Each restart cost 63 to 103 failed writes.
-- **Two proxies on the two sides both served**, each writing its own pin store, and nothing complained.
-- **With a runner on the promoted side** it recorded the new timeline on blue and green and the proxy on the old store
-  was refused and exited within about a second (3 runs). Run the runner, and supervise proxies so that one that exits is noticed.
+- **A second proxy on the promoted store is refused** once a runner has recorded the old store on blue and green
+  ("pin store failover is not recorded yet"), until a runner records the new one. Then the proxy on the old store is
+  refused and exits. With two-way replication, tenants moving and replication stalled every few seconds there were
+  no stale reads in either case (2 runs each), while a deliberately broken setup gave 3,579, so the check works.
+- **If no runner has ever run**, nothing is recorded and both proxies are admitted. Run the runner, and supervise
+  proxies so that one that exits is noticed.
 
-The test clusters here are not replicated, so these runs show who was refused, not whether split reads would be stale.
+Not covered: the moment between the promotion and the runner recording it ([pin store](pin-store.md)).
 
 ### Standbys that cannot see each other
 
