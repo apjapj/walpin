@@ -72,5 +72,17 @@ staying with the primary):
   reachable), 3,400 writes then 77 to 79 failed writes until the partition healed. It fences itself by stalling, at the
   price of the stall.
 
-In this rig the same firewall rules also cut the proxy off from the promoted node, so a fenced primary meant no writes
-until the heal. In a real network the proxy would reconnect to the new primary after the fence.
+The first runs had the clients on the primary's host, and the same firewall rules cut them off from the promoted node, so
+a fenced primary looked like an outage until the heal. Rerun with the proxy and load on a third machine that could reach
+both nodes:
+
+- **Asynchronous, no fencing:** the clients stayed on the old primary, and so did every new connection made with the pin
+  store's connection string, because the old primary is listed first and still answers read-write. A proxy restarted in
+  the partition would have used the old primary's pin store while the standby was a second primary. 17,164 writes,
+  0 stale reads.
+- **Fencing (`wal_sender_timeout=10s`):** the old primary was stopped about 20 s in and the clients moved to the promoted
+  node inside the five-second begin-wait: no failed write and no second below 149 writes/s in two runs, 0 stale reads.
+  The earlier outage was the rig.
+- **Synchronous standby names on both nodes, no fencing:** the clients stayed with the stalled old primary until the
+  heal (71 failed writes), even though the promoted node was reachable, because the old primary is listed first. List the
+  standby first or fence.
