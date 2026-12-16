@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.40.4 - 2026-12-16
+### Added
+- `docs/patroni.md`: Patroni 5.0.0 on PostgreSQL 16, 18 and 19, synchronous and strict mode, and what it does with
+  failover slots.
+
 ## 0.40.3 - 2026-12-16
 ### Fixed
 - `dev/check-pgproxy.sh` said "up to date" while upstream had commits past the pinned release, because it compared
