@@ -39,7 +39,7 @@ business-critical systems.
 | Item | Status | Evidence or test |
 |---|---|---|
 | Proxy killed with transactions in flight | done | `test/proxy/crash_test.go`, [reaper](reaper.md); and 100 kills under load with the ramp flipping, no stale read, every record cleared (T3.9, `TestPlanT3_9`) |
-| Pin store failover (PostgreSQL store, synchronous standby) | partial | one scripted run each; longer outages untested (T3.1) |
+| Pin store failover (PostgreSQL store, synchronous standby) | partial | one scripted run each; longer outages untested (T3.1). Also tested on PostgreSQL 16, 18 and 19 (0.41.0): writes by a proxy still on the old store before the new timeline is recorded, a runner killed while it waits, a store with a quorum of two standbys, and a failover under write load: no stale read. Under sustained write load the migration stays held for minutes while replication catches up, and the new store's proxies refuse sessions ([pin store](pin-store.md#an-out-of-date-postgresql-store)) |
 | Pin store unreachable: proxy fails closed for writes | partial | documented in [design](design.md); not proven under a timed outage (T3.1) |
 | Runner dead or slow | partial | T3.3 (`TestPlanT3_3`): runner stopped up to 10 min, killed mid-drain, two runners; 0 stale reads, 0 errors; no tenant moves without a runner |
 | Replication link down or slow | partial | chaos stalls replication in each direction for short periods; long outages open (T3.4) |
@@ -58,7 +58,7 @@ business-critical systems.
 | Metrics, status and check commands | done | [operating](operating.md) |
 | Tenants added or removed without a restart | done | `TestReloadTenants`; with `-tenants-file` only, on each proxy |
 | A fenced proxy is restarted | partial | [samples](operating.md#running-it-as-a-service) tried once each under systemd and Compose; not part of `dev/test-all.sh` |
-| Alerts and runbook | partial | alert suggestions exist; one runbook, for [pin-store failover and `-begin-wait`](runbook-failover.md); none for stuck drain, stuck pin, slot not readable (T4.6) |
+| Alerts and runbook | partial | alert suggestions exist; one runbook, for [pin-store failover and `-begin-wait`](runbook-failover.md); an alert and metric for a migration held after a store failover (`WalpinMigrationHeld`); none for stuck drain, stuck pin, slot not readable (T4.6) |
 
 ## 5. Performance and scale
 | Item | Status | Evidence or test |

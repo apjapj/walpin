@@ -224,6 +224,7 @@ or a private network. Metrics are aggregates; no tenant is named.
 | `walpin_proxy_ignored_settings_total{when}` | The proxy: client settings that did not take effect, at `login` or in a `session` (not those [applied](proxy.md#client-settings)) |
 | `walpin_ramp_percent`, `walpin_ramp_overrides` | The proxy: current ramp, and tenants fixed by the ramp file |
 | `walpin_runner_drains_total{outcome}` | The runner: drains started, done and failed |
+| `walpin_runner_held_seconds` | The runner: how long it has held every pin and drain back because the pin store's timeline is not recorded yet (after a store failover, it waits for replication first); 0 if not held. Alert above a few minutes |
 
 Worth alerting on: `walpin_release_wait_bytes` or `walpin_oldest_pin_write_age_seconds`
 growing for a long time (replication is stuck, or a tenant never goes quiet),
@@ -233,7 +234,8 @@ minute (a proxy died and the runner is not reaping), and
 your longest expected transaction (a hung proxy, or a long transaction), `walpin_store_accepted == 0` for more than a
 few seconds, `walpin_slot_lost == 1`, `walpin_slot_active == 0` or a growing
 `walpin_slot_retained_bytes`, and a rising
-`walpin_store_call_timeouts_total`.
+`walpin_store_call_timeouts_total`, and `walpin_runner_held_seconds` above a few
+minutes after a pin store failover.
 
 ## What the tests establish
 `dev/test-all.sh` runs everything. The [chaos tests](../test/chaos/README.md) run

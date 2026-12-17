@@ -93,7 +93,7 @@ func (c *Clusters) awaitReplication(ctx context.Context, e pin.Epoch) error {
 				break
 			}
 			if time.Now().After(deadline) {
-				return fmt.Errorf("%s: waiting for replication to reach %v after the pin store failover, confirmed %v", cl, c.caughtUp.at[cl], lsn)
+				return fmt.Errorf("%s: waiting for replication to reach %v after the pin store failover, confirmed %v (%s behind)", cl, c.caughtUp.at[cl], lsn, behind(c.caughtUp.at[cl]-lsn))
 			}
 			select {
 			case <-ctx.Done():
@@ -133,4 +133,12 @@ func (c *Clusters) StoreRecord(ctx context.Context, cluster pin.Cluster, timelin
 		AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
 		AND classid = 2002873457 AND objid::bigint < $1`, int64(timeline)).Scan(&r.Older)
 	return r, err
+}
+
+// behind writes a size of WAL for a log line.
+func behind(n pin.LSN) string {
+	if n < 1<<20 {
+		return fmt.Sprintf("%d KB", n>>10)
+	}
+	return fmt.Sprintf("%d MB", n>>20)
 }

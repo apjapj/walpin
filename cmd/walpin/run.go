@@ -87,6 +87,7 @@ func run(args []string) int {
 	defer c.Close()
 	cfg := runner.Config{Store: s, Positions: c, Fencer: c, Recorder: c, Pruner: c, Interval: *interval, Logf: log.Printf}
 	stats := &runner.DrainStats{}
+	held := &runner.HeldStats{}
 	if *drainAfter > 0 {
 		setPercent := false
 		fs.Visit(func(f *flag.Flag) { setPercent = setPercent || f.Name == "percent" })
@@ -118,6 +119,7 @@ func run(args []string) int {
 			Wants: func(t string) pin.Cluster { return rmp.Preferred(*migration, t) }}
 		cfg.DrainStats = stats
 	}
+	cfg.HeldStats = held
 	if *once {
 		r := runner.Pass(ctx, cfg)
 		log.Printf("released %d pins, reaped %d records", r.Released, r.Reaped)
@@ -135,6 +137,9 @@ func run(args []string) int {
 			fmt.Fprintf(w, "walpin_runner_drains_total{outcome=\"started\"} %d\n", stats.Started.Load())
 			fmt.Fprintf(w, "walpin_runner_drains_total{outcome=\"done\"} %d\n", stats.Done.Load())
 			fmt.Fprintf(w, "walpin_runner_drains_total{outcome=\"failed\"} %d\n", stats.Failed.Load())
+			fmt.Fprintln(w, "# HELP walpin_runner_held_seconds How long the runner has held every pin and drain back because the pin store's timeline is not recorded yet; 0 if it is not held. Alert when it stays above a few minutes.")
+			fmt.Fprintln(w, "# TYPE walpin_runner_held_seconds gauge")
+			fmt.Fprintf(w, "walpin_runner_held_seconds %.0f\n", held.Seconds())
 		}}
 		addr, err := obs.Serve(ctx, *metrics, src.Handler())
 		if err != nil {

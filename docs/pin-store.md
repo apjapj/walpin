@@ -163,6 +163,20 @@ migration stopped after a store failover until it is repaired. The runner logs
 `waiting for replication`. Before 0.40.5, an old server that had not been stopped
 gave stale reads this way in a test on PostgreSQL 16, 18 and 19.
 
+How long that takes depends on how far replication is behind, and on whether the
+writers stop. In a test with six writers adding about 100 MB a minute to blue,
+once the writers stopped at the failover the runner was done in 16 to 19 seconds.
+With the writers still running it was still waiting after 6 minutes (PostgreSQL
+18 and 19) and after 16 minutes (PostgreSQL 16): green could not apply what blue
+produced. No read was stale, but while the runner waits, the proxies on the new
+store refuse every session with `pin store failover is not recorded yet`. Before
+promoting the store, check that replication is not far behind
+(`walpin_release_wait_bytes`) and, if it is, stop or slow the writers. The runner
+logs `holding every pin and drain` and then, every minute, `still holding ... how far
+behind`, and `walpin_runner_held_seconds` is the time so far (the
+`WalpinMigrationHeld` alert). A runner that is killed and started again waits the
+same way.
+
 **Not covered:**
 
 - Two standbys promoted from the same point, which can share a timeline.

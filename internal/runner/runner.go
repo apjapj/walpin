@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/apjapj/walpin/internal/pin"
@@ -40,6 +41,34 @@ type Config struct {
 	Drain *DrainConfig
 	// DrainStats, if set, counts the drains.
 	DrainStats *DrainStats
+	// HeldStats, if set, tells how long the runner has held every pin back
+	// because the store's timeline is not recorded yet.
+	HeldStats *HeldStats
+}
+
+// HeldStats tells whether the runner is holding pins back, and since when.
+type HeldStats struct {
+	since atomic.Int64 // unix nanoseconds, 0 when not held
+}
+
+// Seconds returns how long the runner has been holding pins, 0 if it is not.
+func (h *HeldStats) Seconds() float64 {
+	t := h.since.Load()
+	if t == 0 {
+		return 0
+	}
+	return time.Since(time.Unix(0, t)).Seconds()
+}
+
+func (h *HeldStats) set(held bool, now time.Time) {
+	if h == nil {
+		return
+	}
+	if !held {
+		h.since.Store(0)
+	} else if h.since.Load() == 0 {
+		h.since.Store(now.UnixNano())
+	}
 }
 
 // StoreRecorder records the pin store's epoch on both clusters.
@@ -152,7 +181,7 @@ func Run(ctx context.Context, cfg Config) error {
 		cfg.ReportEvery = time.Minute
 	}
 	var last, lastPrune string
-	var pruned, reported time.Time
+	var pruned, reported, heldSince, heldLogged time.Time
 	var released int // since the last report
 	report := func() {
 		if released > 0 {
@@ -176,6 +205,19 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		if time.Since(reported) >= cfg.ReportEvery {
 			report()
+		}
+		now := time.Now()
+		cfg.HeldStats.set(r.Held, now)
+		switch {
+		case r.Held && heldSince.IsZero():
+			heldSince, heldLogged = now, now
+			logf("holding every pin and drain until the store's timeline is recorded")
+		case r.Held && now.Sub(heldLogged) >= cfg.ReportEvery:
+			heldLogged = now
+			logf("still holding every pin and drain after %s: %v", now.Sub(heldSince).Round(time.Second), r.Err)
+		case !r.Held && !heldSince.IsZero():
+			logf("timeline recorded after %s; pins are released again", now.Sub(heldSince).Round(time.Second))
+			heldSince = time.Time{}
 		}
 		if r.Reaped > 0 {
 			logf("reaped %d records", r.Reaped)

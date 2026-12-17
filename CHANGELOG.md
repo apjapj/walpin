@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.41.1 - 2026-12-17
+### Added
+- The runner says when it holds every pin and drain back because the pin store's timeline is not recorded yet (after
+  a store failover it waits for replication first): a log line when it starts, one a minute with the time so far, and
+  one when it ends; the metric `walpin_runner_held_seconds`; an alert rule `WalpinMigrationHeld`. The "waiting for
+  replication" error says how far the clusters are behind.
+### Documented
+- How long the wait for replication can last under write load, and that the proxies on the new store refuse sessions
+  meanwhile ([pin store](docs/pin-store.md)). Tested on PostgreSQL 16, 18 and 19, also with a runner killed mid-wait
+  and a pin store with a quorum of two standbys: no stale read.
+
 ## 0.41.0 - 2026-12-17
 ### Changed
 - The proxy answers the client's COMMIT (or the end of an autocommit statement) before the store has recorded the

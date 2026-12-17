@@ -26,6 +26,13 @@ groups:
         annotations:
           summary: "A walpin proxy died and has not been reaped"
           description: "state={{ $labels.state }}. Check that the runner is up and can read both clusters."
+      - alert: WalpinMigrationHeld
+        expr: walpin_runner_held_seconds > 300
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "The walpin runner has held every pin for over five minutes"
+          description: "After a pin store failover the runner waits for replication to catch up before the new timeline runs, and the proxies on the new store refuse sessions meanwhile. Find the lag (walpin_release_wait_bytes, the runner log line 'waiting for replication ... MB behind'), stop or slow the writers, or repair the replication link. See pin-store.md."
       - alert: WalpinStoreRefused
         expr: walpin_store_accepted == 0
         for: 30s
