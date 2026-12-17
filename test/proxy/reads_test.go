@@ -35,6 +35,7 @@ func TestReadsDoNotPin(t *testing.T) {
 		if _, err := c.Exec(e.ctx, sql); err != nil {
 			t.Fatalf("%s: %v", sql, err)
 		}
+		e.quiet(t)
 	}
 	exec("DELETE FROM customers WHERE tenant = 'readpin'")
 

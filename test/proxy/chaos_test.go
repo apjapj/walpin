@@ -84,6 +84,29 @@ func connectWhenUp(t *testing.T, e *env, addr, tenant string) *pgx.Conn {
 	}
 }
 
+// quiet waits until the proxy has recorded the end of every transaction: it
+// answers the client first and finishes in the background.
+func (e *env) quiet(t *testing.T) {
+	t.Helper()
+	for {
+		snap, err := e.store.Snapshot(e.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		busy := 0
+		for _, p := range snap.Pins {
+			busy += p.InFlight
+		}
+		if busy == 0 {
+			return
+		}
+		if e.ctx.Err() != nil {
+			t.Fatalf("%d transactions never recorded as ended", busy)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // stallReplication stops one direction: "green" stops blue's changes reaching
 // green. resume undoes it.
 func (e *env) stall(t *testing.T, subscriber pin.Cluster, sub string) (resume func()) {

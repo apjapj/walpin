@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.41.0 - 2026-12-17
+### Changed
+- The proxy answers the client's COMMIT (or the end of an autocommit statement) before the store has recorded the
+  end of the transaction. The cluster's clean-up, its position and the store's write finish in the background; the
+  transaction's record keeps the tenant pinned until then. On one client with a slow disk a write transaction took
+  about 4 to 6 ms less (16.7 to 10.6 ms). `walpin status` right after a commit can show it as in flight.
+  Shutdown waits for these to finish.
+
 ## 0.40.5 - 2026-12-16
 ### Fixed
 - Stale reads after a pin store failover in which the old server kept running: the new store lacked the pins and

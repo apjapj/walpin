@@ -75,6 +75,9 @@ type Inventory struct {
 	tenants atomic.Pointer[map[string]bool]
 	stats   stats
 	retry   *retrier
+	// ending counts transactions whose release is still running in the
+	// background, see pinLink.Release.
+	ending sync.WaitGroup
 	// What has been logged already, see onceLog.
 	atLoginLog, sessionLog, retryLog onceLog
 	giveUpLog                        throttle
@@ -85,9 +88,13 @@ type Inventory struct {
 	pending   map[string]time.Time
 }
 
-// Close makes a last attempt to record transactions that are still pending.
+// Close waits for transactions that are still ending, then makes a last attempt
+// to record those that are still pending.
 // Call it once no sessions remain, and before closing the store.
-func (i *Inventory) Close() { i.retry.close() }
+func (i *Inventory) Close() {
+	i.ending.Wait()
+	i.retry.close()
+}
 
 // stats counts what the proxy did since it started.
 type stats struct {
@@ -490,50 +497,71 @@ func (l *pinLink) ends(ctx context.Context, stmt string) (first, last string, er
 	return value(results[0]), value(results[len(results)-1]), nil
 }
 
-// Release returns the connection, then records the cluster's WAL position,
-// which is at or after the transaction's commit. If the position cannot be
-// read or stored the in-flight record stays, so the tenant stays pinned.
+// Release ends the transaction on the cluster and in the store. Once the client's
+// settings are read and the guard is left, which the next transaction of the
+// session depends on, the rest runs in the background, so the client's answer
+// does not wait for it: the WAL count, the clean-up, returning the connection,
+// reading the cluster's position and the store's durable write. Until the store
+// has recorded the end the transaction's record stays, so the tenant stays
+// pinned, exactly as when the store is unreachable. If the position cannot be
+// read or stored the record stays.
 func (l *pinLink) Release() error {
 	cfg := l.b.inv.cfg
-	read, known := false, false
-	if l.entered {
-		// Only an idle connection can be asked to leave. Any other is reset or
-		// closed by Release, and the cluster drops the lock when that is done
-		// or the backend ends.
-		if l.Link.Idle() {
-			// The flush makes the connection's WAL count current for the
-			// next statement. The client's settings are read first, then
-			// taken off, so that they cannot affect leaving the guard.
-			end, _, err := l.ends(context.Background(), watchedValues+"; "+resetApplied+"; SELECT pg_stat_force_next_flush(), "+leaveCall(cfg.Holder, l.epoch))
-			if err != nil {
-				cfg.Logf("tenant %s: leave failed, closing the connection: %v", l.b.tenant, strings.TrimSpace(err.Error()))
-				l.Link.ForceClose()
-			} else {
-				if l.walBefore != "" {
-					// A transaction wrote nothing if the count did not move.
-					if after, err := l.query(context.Background(), walRecords); err == nil {
-						read, known = after == l.walBefore, true
-					}
-				}
-				// After the count is read: dropping temporary tables writes WAL.
-				if _, _, err := l.ends(context.Background(), scrub); err != nil {
-					cfg.Logf("tenant %s: cannot clean the connection, closing it: %v", l.b.tenant, strings.TrimSpace(err.Error()))
-					l.Link.ForceClose()
-				} else if l.start != "" {
-					// What the client changed during the session: the
-					// settings the proxy applies are kept for its next
-					// transactions, the others reported.
-					kept, other := l.state.learn(l.start, end)
-					if l.state != nil {
-						l.state.set(kept)
-					}
-					for _, name := range other {
-						l.b.inv.ignored(inSession, l.b.tenant, name, "was set for the session and has been reset; set it inside each transaction")
-					}
-				}
+	if l.entered && l.Link.Idle() {
+		// The flush makes the connection's WAL count current for the next
+		// statement. The client's settings are read first, then taken off, so
+		// that they cannot affect leaving the guard.
+		end, _, err := l.ends(context.Background(), watchedValues+"; "+resetApplied+"; SELECT pg_stat_force_next_flush(), "+leaveCall(cfg.Holder, l.epoch))
+		if err != nil {
+			cfg.Logf("tenant %s: leave failed, closing the connection: %v", l.b.tenant, strings.TrimSpace(err.Error()))
+			l.Link.ForceClose()
+			return l.finish(false, false)
+		}
+		if l.start != "" {
+			// What the client changed during the session: the settings the
+			// proxy applies are kept for its next transactions, the others
+			// reported.
+			kept, other := l.state.learn(l.start, end)
+			if l.state != nil {
+				l.state.set(kept)
+			}
+			for _, name := range other {
+				l.b.inv.ignored(inSession, l.b.tenant, name, "was set for the session and has been reset; set it inside each transaction")
 			}
 		}
+		l.b.inv.ending.Add(1)
+		go func() {
+			defer l.b.inv.ending.Done()
+			if err := l.afterLeave(); err != nil {
+				cfg.Logf("tenant %s: releasing the connection: %v", l.b.tenant, err)
+			}
+		}()
+		return nil
 	}
+	return l.finish(false, false)
+}
+
+// afterLeave is the rest of Release for a connection that has left the guard.
+func (l *pinLink) afterLeave() error {
+	cfg := l.b.inv.cfg
+	read, known := false, false
+	if l.walBefore != "" {
+		// A transaction wrote nothing if the count did not move.
+		if after, err := l.query(context.Background(), walRecords); err == nil {
+			read, known = after == l.walBefore, true
+		}
+	}
+	// After the count is read: dropping temporary tables writes WAL.
+	if _, _, err := l.ends(context.Background(), scrub); err != nil {
+		cfg.Logf("tenant %s: cannot clean the connection, closing it: %v", l.b.tenant, strings.TrimSpace(err.Error()))
+		l.Link.ForceClose()
+	}
+	return l.finish(read, known)
+}
+
+// finish returns the connection and records the end of the transaction in the
+// store; read and known say whether the transaction was seen to write nothing.
+func (l *pinLink) finish(read, known bool) error {
 	err := l.Link.Release()
 	l.once.Do(func() {
 		kind := 1

@@ -70,6 +70,7 @@ func TestStatusAndMetrics(t *testing.T) {
 		}
 	}
 
+	e.quiet(t)
 	resp, err := http.Get("http://" + metrics + "/metrics")
 	if err != nil {
 		t.Fatal(err)

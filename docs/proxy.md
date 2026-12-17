@@ -233,6 +233,18 @@ Each transaction costs the proxy the guard and WAL-count statements at both ends
 the clean-up of the connection, two durable writes to the pin store (shared
 between concurrent transactions by group commit), and one extra network hop.
 
+Since 0.41.0 the client is answered once the transaction has committed on the
+cluster and the proxy has left the guard and read the client's settings. The rest
+of the end runs afterwards: the WAL count, the clean-up, the cluster's position and
+the store's durable write. Until the store has recorded the end, the
+transaction's record keeps the tenant pinned, as it does when the store is down, so
+a pin is never released early; `walpin status` just after a commit can show it as
+in flight. A proxy that dies in that moment leaves the record for the
+[reaper](reaper.md), as it does for a crash during a transaction. Measured with one
+client, one tenant and a store on a disk that syncs in 3.5 to 4 ms, a write
+transaction took 16.7 ms before and 10.6 ms after (median), a read 12.0 and 8.4 ms;
+the begin's durable write is still before the transaction runs.
+
 ### What applying client settings costs
 None in round trips. A transaction makes two messages to the cluster at its
 start (the guard, which since 0.33.0 also sets the client's settings and reads
