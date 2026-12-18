@@ -17,6 +17,9 @@ The idea follows LinkedIn Engineering's
 ["The Database Pin"](https://www.linkedin.com/blog/engineering/infrastructure/the-database-pin-zero-downtime-database-migrations-with-strong-read-after-write-consistency),
 with release based on replication position instead of a time-to-live.
 
+The proxy is built on Datadog's open-source [pg-proxy](https://github.com/DataDog/pg-proxy)
+(Apache-2.0). walpin is an independent project, not affiliated with or endorsed by Datadog.
+
 ## What it is for
 - A saved change that seems to vanish because its tenant moved before replication did
 - A lag spike that outlasts a time-based pin
