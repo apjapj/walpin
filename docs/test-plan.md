@@ -81,8 +81,8 @@ and identical clusters at the end. Log the time to recover.
 ## T4. High availability and operations
 | ID | Test | Pass | Needs |
 |---|---|---|---|
-| T4.1 | Write the HA layout: several proxies behind a load balancer, one runner with a standby, the PostgreSQL store with a synchronous standby | a page in these docs | none |
-| T4.2 | Run that layout under the chaos load and kill each component in turn | no stale read; recovery time recorded per component | T4.1 |
+| T4.1 | Write the HA layout: several proxies behind a load balancer, one runner with a standby, the PostgreSQL store with a synchronous standby | a page in these docs | none (written: [ha-layout](ha-layout.md), with two active runners instead of a standby) |
+| T4.2 | Run that layout under the chaos load and kill each component in turn | no stale read; recovery time recorded per component | T4.1 (done on one machine for proxies and runners, PostgreSQL 16, 18, 19; the store and a load balancer are not in it) |
 | T4.3 | Rolling restart of all proxies under load | no client sees more than the documented number of errors; no in-flight leak | T4.1 |
 | T4.4 | Upgrade walpin from each earlier minor version to the current one, under load, store in place (SQLite and PostgreSQL) | the store opens; no stale read; documented steps | T0 |
 | T4.5 | Back up and restore the pin store; restore an old one | behaviour documented and safe (the [epoch rules](pin-store.md#an-out-of-date-postgresql-store) refuse an old server) | T0 |

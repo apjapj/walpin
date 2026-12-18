@@ -51,7 +51,7 @@ business-critical systems.
 | Item | Status | Evidence or test |
 |---|---|---|
 | More than one proxy sharing a store | done | tested across processes and, for the PostgreSQL store, hosts |
-| Documented HA layout for the proxy and the runner | open | T4.1 writes it, T4.2 tests it |
+| Documented HA layout for the proxy and the runner | partial | [ha-layout](ha-layout.md) (T4.1) and a kill-each-component test, 24 runs, PostgreSQL 16, 18, 19, one machine (T4.2); no load balancer, no separate hosts, no store failover in the layout |
 | Rolling restart of proxies without dropped transactions | partial | graceful shutdown tested; end-to-end rolling restart open (T4.3) |
 | Upgrade path between walpin versions (store format, lock files) | open | T4.4 |
 | Backup and restore of the pin store | open | T4.5 |
