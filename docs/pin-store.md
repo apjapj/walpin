@@ -240,6 +240,20 @@ between hosts, so expect more in a real deployment. The proxy has had only light
 load with this store. For the proxy with each store, see
 [Cost](proxy.md#cost).
 
+## Upgrading
+
+The store schema has not changed since v0.22.2 (SQLite 2, PostgreSQL 1), so a store from any
+of those versions opens in the current one. The only step is the guard: from a version before
+0.26.0, run [guard.sql](../deploy/sql/guard.sql) and its grants on both clusters first.
+Without it the new proxies refuse to serve, the new runner holds every pin, and `walpin check`
+reports "the guard is out of date"; nothing is read stale, but clients get errors.
+
+**Tested:** rolling replacement under load, runner 1, runner 2, proxy a, proxy b, from each of
+v0.22.2, v0.25.1, v0.28.0, v0.30.0, v0.30.3, 0.37.0 (patched), v0.38.0 and v0.40.1 to 0.41.1,
+with both stores, on PostgreSQL 18 clusters: no stale read in 18 runs and about two seconds of
+client errors. The guard SQL was applied while the old processes were running. Not tested:
+downgrade, the grants, PostgreSQL 16 and 19.
+
 ## Unfinished transactions
 A proxy that dies leaves its in-flight records. The [reaper](reaper.md) clears
 them after fencing the dead proxy.
