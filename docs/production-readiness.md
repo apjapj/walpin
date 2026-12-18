@@ -43,9 +43,9 @@ business-critical systems.
 | Pin store unreachable: proxy fails closed for writes | partial | documented in [design](design.md); not proven under a timed outage (T3.1) |
 | Runner dead or slow | partial | T3.3 (`TestPlanT3_3`): runner stopped up to 10 min, killed mid-drain, two runners; 0 stale reads, 0 errors; no tenant moves without a runner |
 | Replication link down or slow | partial | chaos stalls replication in each direction for short periods; long outages open (T3.4) |
-| Network partition between proxy and one cluster | open | T3.5 |
-| A cluster lost mid-move | open | T3.6 |
-| Disk full on the pin store or a replication slot | open | T3.7 |
+| Network partition between proxy and one cluster | partial | T3.5: blue cut from the proxies for 30 s, and the two clusters cut from each other for 30 s, PostgreSQL 16, 18, 19, one run each: 0 stale reads, clients stall, recovery without repair. Docker removes the interface; no packet loss or delay tried |
+| A cluster lost mid-move | partial | T3.6: blue killed (SIGKILL) under load and started again after 30 s, PostgreSQL 16, 18, 19: 0 stale reads. Promotion of a standby after the loss is untested |
+| Disk full on the pin store or a replication slot | partial | T3.7: 30 s on a cluster (PostgreSQL 16, 18, 19) and on the pin store (18, 19): 0 stale reads, writes fail or stall, recovery without repair. On PostgreSQL 16 a full store disk outlasted the 10 s lease, the store fenced both proxies and they had to be restarted. A full slot WAL is untested |
 
 ## 4. High availability and operations
 | Item | Status | Evidence or test |

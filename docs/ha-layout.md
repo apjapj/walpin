@@ -37,6 +37,7 @@ before you rely on this.
 | A runner dies | The other runner carries on. Nothing visible to clients. | Restart it. |
 | Every runner is down | Writes and reads carry on. Pins are not released and no drain starts, so tenants stay where they are. Nothing is lost. | Restart a runner. `walpin_oldest_pin_write_age_seconds` and `walpin_release_wait_bytes` show it. |
 | Every proxy is down | Clients get errors for as long as no proxy is up. No stale read. | Restart a proxy. Keep proxies on separate hosts so this takes more than one failure. |
+| The pin store is unreachable for longer than `-lease-ttl` (a full disk on PostgreSQL 16 did this for 30 s) | The heartbeats fail, the runner or the store fences the proxies and they shut down ("the pin store has fenced this proxy"). No stale read; clients fail until the proxies are back. | Run every proxy under a service manager that restarts it ([operating](operating.md#running-it-as-a-service)). |
 | The pin store primary dies | See the [runbook](runbook-failover.md): the store's failover tool promotes the standby; walpin refuses sessions until the new store's timeline is recorded, and the runner holds migrations until replication has caught up ([pin-store](pin-store.md)). | Follow the runbook. |
 
 ## Rules for the layout
