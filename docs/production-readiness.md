@@ -83,7 +83,7 @@ business-critical systems.
 | Item | Status |
 |---|---|
 | A real migration with real traffic, written up with its problems | open |
-| Published release and container image | prepared, not published: a tag-triggered [release workflow](releasing.md) for binaries (linux and macOS, amd64 and arm64) with checksums and for a ghcr.io image; its Linux/amd64 steps were run locally, the workflow itself has not run; unsigned |
+| Published release and container image | prepared, not published: a tag-triggered [release workflow](releasing.md) for binaries (linux and macOS, amd64 and arm64) with checksums and for a ghcr.io image; its Linux/amd64 steps and the linux/amd64 image were built and run locally, the workflow itself has not run; unsigned |
 | 1.0 with a compatibility and support policy | open |
 | More than one maintainer | open |
 | Documented, tested supported-versions matrix | partial ([limits](limits.md)) |

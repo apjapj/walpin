@@ -38,7 +38,7 @@ The workflow refuses a tag that is not `v` plus the `VERSION` file, or that has 
 Delete the GitHub release and the tag (`git push github :refs/tags/vX.Y.Z`), and delete the image version in the package settings. A tag that was already pulled by someone is not recalled: publish a new version instead.
 
 ## Not done
-- The workflow has **not run**: the first tag is its first run. The steps that can run in a container (check-version, notes, the Linux/amd64 build, packaging, checksums) were run locally; the macOS and arm64 builds, the registry login, push by digest and manifest merge were not.
+- The workflow has **not run**: the first tag is its first run. The steps that can run in a container (check-version, notes, the Linux/amd64 build, packaging, checksums) were run locally, and the image was built for linux/amd64 from the Dockerfile and run (`-version`, user `walpin` uid 10001, `init` of a SQLite store in `/var/lib/walpin`, 165 MB); the macOS and arm64 builds, the registry login, push by digest, manifest merge and the linux/arm64 image were not.
 - Binaries and the image are **not signed**, and there is no build provenance attestation. Checksums only prove the download was not damaged, not who built it. Signing (for example cosign keyless, or GitHub's artifact attestations) is an open choice.
 - The action versions are pinned by major version, not by commit.
 - Windows is not built.
