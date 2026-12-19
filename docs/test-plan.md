@@ -91,6 +91,9 @@ T4.4 partial: 8 tags, PostgreSQL 18, loadlab `targets/walpin-upgrade`. See [Upgr
 | T4.5 | Back up and restore the pin store; restore an old one | behaviour documented and safe (the [epoch rules](pin-store.md#an-out-of-date-postgresql-store) refuse an old server) | T0 |
 | T4.6 | A runbook: stuck drain, stuck pin, expired holders, slot not readable, store not accepted | each alert in [operating](operating.md) has a reproduction and a fix, checked by T3 tests | T3 |
 
+T4.6 partial: [alert runbook](runbook-alerts.md). Reproduced on PostgreSQL 18 (loadlab `targets/walpin-alerts`): inactive slot, lost slot, killed and fenced proxy, long transaction, failing drains, short and long store outage. Not reproduced: unreadable slot, holder not reaped (runner down), store refused after a dump and restore.
+
+
 ## T5. Scale and soak
 | ID | Test | Pass | Needs |
 |---|---|---|---|

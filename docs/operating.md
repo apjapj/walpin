@@ -158,7 +158,7 @@ Point a load balancer or a Kubernetes readiness probe at `/readyz`. During a
 shutdown the proxy keeps answering it until it exits. It does not check the
 clusters or the pin store. The runner's `/readyz` is always 200 while it runs.
 
-For a pin-store failover see the [failover runbook](runbook-failover.md).
+For a pin-store failover see the [failover runbook](runbook-failover.md). For what to do when an alert fires, see the [alert runbook](runbook-alerts.md).
 
 All `walpin_store_*` call metrics are each process's own. `/metrics` also reads
 the pin store, so it fails while the store cannot be read: alert on failed

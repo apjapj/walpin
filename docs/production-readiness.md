@@ -58,7 +58,7 @@ business-critical systems.
 | Metrics, status and check commands | done | [operating](operating.md) |
 | Tenants added or removed without a restart | done | `TestReloadTenants`; with `-tenants-file` only, on each proxy |
 | A fenced proxy is restarted | partial | [samples](operating.md#running-it-as-a-service) tried once each under systemd and Compose; not part of `dev/test-all.sh` |
-| Alerts and runbook | partial | alert suggestions exist; one runbook, for [pin-store failover and `-begin-wait`](runbook-failover.md); an alert and metric for a migration held after a store failover (`WalpinMigrationHeld`); none for stuck drain, stuck pin, slot not readable (T4.6) |
+| Alerts and runbook | partial | 16 alert rules, each with a section in the [alert runbook](runbook-alerts.md) (what it means, how to look, what to do, what was tried), plus the [failover runbook](runbook-failover.md). The faults were caused on PostgreSQL 18 and the metrics read; the rules were not evaluated by Prometheus or `promtool`; slot lost, slot unreadable, dump and restore of the store were not rehearsed (T4.6) |
 
 ## 5. Performance and scale
 | Item | Status | Evidence or test |

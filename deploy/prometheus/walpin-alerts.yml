@@ -9,6 +9,7 @@ groups:
         for: 1m
         labels: {severity: critical}
         annotations:
+          runbook: "docs/runbook-alerts.md#walpinproxydown"
           summary: "A walpin proxy cannot be scraped"
           description: "Either it died, or it was fenced and exited and nothing restarted it (see operating.md, running it as a service)."
       - alert: WalpinRunnerDown
@@ -16,6 +17,7 @@ groups:
         for: 2m
         labels: {severity: critical}
         annotations:
+          runbook: "docs/runbook-alerts.md#walpinrunnerdown"
           summary: "The walpin runner cannot be scraped"
           description: "Without it no pin is released and no dead proxy is reaped."
 
@@ -24,6 +26,7 @@ groups:
         for: 1m
         labels: {severity: critical}
         annotations:
+          runbook: "docs/runbook-alerts.md#walpinholdernotreaped"
           summary: "A walpin proxy died and has not been reaped"
           description: "state={{ $labels.state }}. Check that the runner is up and can read both clusters."
       - alert: WalpinMigrationHeld
@@ -31,6 +34,7 @@ groups:
         for: 1m
         labels: {severity: warning}
         annotations:
+          runbook: "docs/runbook-alerts.md#walpinmigrationheld"
           summary: "The walpin runner has held every pin for over five minutes"
           description: "After a pin store failover the runner waits for replication to catch up before the new timeline runs, and the proxies on the new store refuse sessions meanwhile. Find the lag (walpin_release_wait_bytes, the runner log line 'waiting for replication ... MB behind'), stop or slow the writers, or repair the replication link. See pin-store.md."
       - alert: WalpinStoreRefused
@@ -38,6 +42,7 @@ groups:
         for: 30s
         labels: {severity: critical}
         annotations:
+          runbook: "docs/runbook-alerts.md#walpinstorerefused"
           summary: "{{ $labels.cluster }} refuses the pin store"
           description: "The cluster has seen a newer or a different store. See runbook-failover.md."
 
@@ -45,6 +50,7 @@ groups:
         expr: walpin_slot_lost == 1
         labels: {severity: critical}
         annotations:
+          runbook: "docs/runbook-alerts.md#walpinslotlost"
           summary: "The {{ $labels.owner }} replication slot lost WAL"
           description: "The slot cannot be used again; the other cluster's subscription must be rebuilt."
       - alert: WalpinSlotUnreadable
@@ -52,6 +58,7 @@ groups:
         for: 2m
         labels: {severity: critical}
         annotations:
+          runbook: "docs/runbook-alerts.md#walpinslotunreadable"
           summary: "The runner cannot read the {{ $labels.owner }} slot"
           description: "Pins cannot be released while it cannot be read."
       - alert: WalpinSlotInactive
@@ -59,6 +66,7 @@ groups:
         for: 5m
         labels: {severity: warning}
         annotations:
+          runbook: "docs/runbook-alerts.md#walpinslotinactive"
           summary: "Nothing is connected to the {{ $labels.owner }} slot"
           description: "The other cluster is not receiving changes."
       - alert: WalpinSlotRetainingWAL
@@ -66,6 +74,7 @@ groups:
         for: 10m
         labels: {severity: warning}
         annotations:
+          runbook: "docs/runbook-alerts.md#walpinslotretainingwal"
           summary: "The {{ $labels.owner }} slot keeps over 1 GiB of WAL"
           description: "The disk fills if the subscriber stays behind. Adjust the threshold to your disk."
 
@@ -74,6 +83,7 @@ groups:
         for: 15m
         labels: {severity: warning}
         annotations:
+          runbook: "docs/runbook-alerts.md#walpinreleasewaitgrowing-and-walpinoldpinwrite"
           summary: "Pins on {{ $labels.owner }} wait for a growing amount of WAL"
           description: "Replication is stuck or slower than the writes."
       - alert: WalpinOldPinWrite
@@ -81,13 +91,22 @@ groups:
         for: 15m
         labels: {severity: warning}
         annotations:
+          runbook: "docs/runbook-alerts.md#walpinreleasewaitgrowing-and-walpinoldpinwrite"
           summary: "A pin on {{ $labels.owner }} has carried a write for over 10 minutes"
           description: "Replication is stuck, or a tenant never goes quiet (see walpin run -drain-after)."
+      - alert: WalpinDrainsFailing
+        expr: increase(walpin_runner_drains_total{outcome="failed"}[10m]) > 10
+        labels: {severity: warning}
+        annotations:
+          runbook: "docs/runbook-alerts.md#walpindrainsfailing"
+          summary: "The walpin runner's drains keep failing"
+          description: "A transaction that does not end, or replication that is behind. Each failed attempt holds the tenant's new transactions for up to -drain-timeout."
       - alert: WalpinLongTransaction
         expr: walpin_oldest_transaction_age_seconds{state="live"} > 300
         for: 5m
         labels: {severity: warning}
         annotations:
+          runbook: "docs/runbook-alerts.md#walpinlongtransaction"
           summary: "A transaction through walpin has been open for over 5 minutes"
           description: "A hung proxy, or a long transaction. Set the threshold above your longest expected one."
 
@@ -95,12 +114,14 @@ groups:
         expr: increase(walpin_store_call_timeouts_total[5m]) > 0
         labels: {severity: warning}
         annotations:
+          runbook: "docs/runbook-alerts.md#walpinstorecalltimeouts-walpinbeginerrors-and-walpinbeginretries"
           summary: "Calls to the PostgreSQL pin store are timing out"
           description: "The store or its disk is struggling, or the pool is exhausted. See walpin_store_call_wait_seconds and walpin_store_call_run_seconds."
       - alert: WalpinBeginErrors
         expr: increase(walpin_proxy_begin_errors_total[5m]) > 0
         labels: {severity: critical}
         annotations:
+          runbook: "docs/runbook-alerts.md#walpinstorecalltimeouts-walpinbeginerrors-and-walpinbeginretries"
           summary: "Transactions could not start and ended client sessions"
           description: "-begin-wait ran out: the pin store or a cluster was unreachable for longer than it. See runbook-failover.md."
       - alert: WalpinBeginRetries
@@ -108,5 +129,6 @@ groups:
         for: 5m
         labels: {severity: warning}
         annotations:
+          runbook: "docs/runbook-alerts.md#walpinstorecalltimeouts-walpinbeginerrors-and-walpinbeginretries"
           summary: "The proxy keeps retrying to start transactions"
           description: "The pin store or a cluster is struggling, though clients are not yet seeing errors."
