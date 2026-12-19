@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.42.0 - 2026-12-19
+### Changed
+- pg-proxy v0.2.0 (was v0.1.0). Its `Backend.Acquire` became `Backend.Checkout`, which also returns the checkout's metadata; walpin's
+  backend follows it and passes the metadata through. No flag, metric or behaviour of walpin changes.
+### Tested
+- `dev/test-all.sh` (formatting, vet, `go test -race ./...`, the replication, preflight, demo, runner, proxy, chaos and pgbouncer suites) passed on 0.42.0, and
+  `test/drivers/run.sh` (pgJDBC, psycopg, node-postgres, lib/pq, asyncpg, database/sql) passed. Not rerun on 0.42.0: the loadlab rigs (failures, HA layout, upgrade, latency).
+- The optional [retryable-begin patch](docs/patches/pg-proxy-retryable-begin.patch) still applies to v0.2.0, and the `TestBeginWait` test passes with it built in (`-tags pgproxy_reject`); the rest of the patched suite was not run.
+### Upgrade
+- Nothing to do.
+
 ## 0.41.1 - 2026-12-17
 ### Added
 - The runner says when it holds every pin and drain back because the pin store's timeline is not recorded yet (after

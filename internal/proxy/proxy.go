@@ -230,14 +230,14 @@ var _ session.Backend = (*pinBackend)(nil)
 
 func (b *pinBackend) LoadShedder() session.LoadShedder { return b.inv.cfg.Blue.LoadShedder() }
 
-// Acquire is called when a client transaction starts. It takes the pin, so the
+// Checkout is called when a client transaction starts. It takes the pin, so the
 // transaction runs on the cluster that owns the tenant.
 //
 // An error here ends the client's session, because the library closes it. So
 // a failure that may pass (the pin store or a cluster unreachable for a moment)
 // is retried for up to BeginWait first. A drain does not come here: the store's
 // Begin waits for it to end.
-func (b *pinBackend) Acquire(ctx context.Context, req session.LinkRequest) (link.Link, error) {
+func (b *pinBackend) Checkout(ctx context.Context, req session.LinkRequest) (session.AcquiredLink, error) {
 	wait := b.inv.cfg.BeginWait
 	start := time.Now()
 	delay := 20 * time.Millisecond
@@ -260,7 +260,7 @@ func (b *pinBackend) Acquire(ctx context.Context, req session.LinkRequest) (link
 				}
 				err = rejectError(err)
 			}
-			return nil, err
+			return session.AcquiredLink{}, err
 		}
 		attempts++
 		b.inv.stats.beginRetries.Add(1)
@@ -271,7 +271,7 @@ func (b *pinBackend) Acquire(ctx context.Context, req session.LinkRequest) (link
 		case <-time.After(min(delay, left)):
 		case <-ctx.Done():
 			b.inv.stats.beginErrors.Add(1)
-			return nil, err // the client has gone
+			return session.AcquiredLink{}, err // the client has gone
 		}
 		delay = min(delay*2, 500*time.Millisecond)
 	}
@@ -297,7 +297,7 @@ func (b *pinBackend) waited(d time.Duration) {
 
 // acquire is one attempt. transient says that the failure may pass, so another
 // attempt is worth making: nothing ran and nothing was refused for good.
-func (b *pinBackend) acquire(ctx context.Context, req session.LinkRequest) (_ link.Link, transient bool, _ error) {
+func (b *pinBackend) acquire(ctx context.Context, req session.LinkRequest) (_ session.AcquiredLink, transient bool, _ error) {
 	cfg := b.inv.cfg
 	var owner pin.Cluster
 	var tok pin.Token
@@ -316,13 +316,13 @@ func (b *pinBackend) acquire(ctx context.Context, req session.LinkRequest) (_ li
 		if !stored {
 			b.inv.stats.beginErrors.Add(1)
 		}
-		return nil, stored, fmt.Errorf("tenant %q: %w", b.tenant, err)
+		return session.AcquiredLink{}, stored, fmt.Errorf("tenant %q: %w", b.tenant, err)
 	}
 	inner := cfg.Blue
 	if owner == pin.Green {
 		inner = cfg.Green
 	}
-	l, err := inner.Acquire(ctx, req)
+	ac, err := inner.Checkout(ctx, req)
 	if err != nil {
 		// Nothing ran, so nothing was written.
 		b.finish(b.completeRead(tok))
@@ -330,8 +330,9 @@ func (b *pinBackend) acquire(ctx context.Context, req session.LinkRequest) (_ li
 		if !retry {
 			b.inv.stats.beginErrors.Add(1)
 		}
-		return nil, retry, fmt.Errorf("tenant %q on %s: %w", b.tenant, owner, err)
+		return session.AcquiredLink{}, retry, fmt.Errorf("tenant %q on %s: %w", b.tenant, owner, err)
 	}
+	l := ac.Link
 	pl := &pinLink{Link: l, b: b, owner: owner, tok: tok, epoch: epoch}
 	st := b.inv.stateOf(req)
 	pl.state = st
@@ -372,7 +373,7 @@ func (b *pinBackend) acquire(ctx context.Context, req session.LinkRequest) (_ li
 		if apply != "" {
 			what = "guard or client settings"
 		}
-		return nil, false, fmt.Errorf("tenant %q on %s: %s: %w", b.tenant, owner, what, err)
+		return session.AcquiredLink{}, false, fmt.Errorf("tenant %q on %s: %s: %w", b.tenant, owner, what, err)
 	}
 	pl.entered = true
 	// Where the connection's WAL count stands before the client's transaction.
@@ -380,7 +381,7 @@ func (b *pinBackend) acquire(ctx context.Context, req session.LinkRequest) (_ li
 	if n, err := pl.query(ctx, walRecords); err == nil {
 		pl.walBefore = n
 	}
-	return pl, false, nil
+	return session.AcquiredLink{Link: pl, Meta: ac.Meta}, false, nil
 }
 
 // pinLink is a checked-out connection that records the end of its transaction.

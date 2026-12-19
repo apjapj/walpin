@@ -7,7 +7,7 @@ ended. The [runner](runner.md) releases the pin once the other cluster has caugh
 up, so a tenant moved from blue to green reads its own writes at every step.
 
 It is built on [DataDog/pg-proxy](https://github.com/DataDog/pg-proxy)
-(Apache-2.0), pinned to a release (v0.1.0 since walpin 0.36.0; before that a commit).
+(Apache-2.0), pinned to a release (v0.1.0 from walpin 0.36.0, v0.2.0 from 0.42.0; before that a commit).
 `dev/check-pgproxy.sh` says whether upstream has a newer release or untagged commits, see
 [Updating the library](#updating-the-library).
 
@@ -703,12 +703,13 @@ the transaction gets a retryable error).
 Run `dev/check-pgproxy.sh` now and then (`dev/test-all.sh` does) (it asks the upstream
 repository, read-only, reports a newer release or untagged commits, and exits 0 when it can reach it; set `PGPROXY_REMOTE` to use a mirror). To upgrade: `go get
 github.com/DataDog/pg-proxy@<version>`, diff `pkg/session` and `pkg/link` against
-the old version (walpin relies on `Acquire`, `Link.Conn()`, `Idle()`,
-`ForceClose()` and on how a failed `Acquire` closes the session), run the proxy
+the old version (walpin relies on `Checkout` (`Acquire` before v0.2.0), `Link.Conn()`, `Idle()`,
+`ForceClose()` and on how a failed `Checkout` closes the session), run the proxy
 suite, `test/drivers/run.sh` and the chaos suite, check that
 [the patch](patches/pg-proxy-retryable-begin.patch) still applies, and update
 `NOTICE`. v0.1.0 left `pkg/session` as it was and changed `pkg/link` and the pool
-health code; the suites passed on it.
+health code; the suites passed on it. v0.2.0 replaced `Backend.Acquire` with `Backend.Checkout`
+(it returns the link and its metadata), which is a rename in walpin's backend.
 
 ## Limits
 Early software, not yet for production use: see [limits](limits.md) and

@@ -34,7 +34,7 @@ Built on DataDog/pg-proxy; see [proxy.md](proxy.md).
 - `Acquire` takes the pin and delegates to blue's or green's backend.
 - A wrapper link records the cluster's WAL position in `Release()`.
 - A failed `Acquire` ends the client session.
-- The API is unstable: the dependency is pinned to a release (v0.1.0), and `dev/check-pgproxy.sh` reports newer ones.
+- The API is unstable: the dependency is pinned to a release (v0.2.0), and `dev/check-pgproxy.sh` reports newer ones.
 
 ## Optional pooling
 PgBouncer may sit in front of each cluster; it takes no routing decisions. See
