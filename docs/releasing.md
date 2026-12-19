@@ -11,7 +11,7 @@ The release is marked a pre-release for the same reason.
 ## Before tagging
 1. `VERSION`, `CHANGELOG.md` (a `## X.Y.Z - date` section) and the README's version line all say the new version (the project rule: every change bumps all three).
 2. `dev/test-all.sh` passes. The workflow runs it again and stops if it fails.
-3. The change is on GitHub, through the [public-main procedure](development.md): a clean history with the public identity, no automated-author trailers, a secret scan, and
+3. The change is on GitHub, through the maintainer's public-history procedure (not documented in this repository): a clean history with the public identity, no automated-author trailers, a secret scan, and
    `git diff main public-main` empty. **The tag must be made on the commit as it is on GitHub**: the hashes on the private forge differ.
 
 ## Tagging (by the maintainer)
