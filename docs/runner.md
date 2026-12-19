@@ -66,6 +66,14 @@ then the pin is released and the held transactions go to the new cluster.
   without draining; with it all moved in about 5, with no stale read or error
   ([chaos tests](../test/chaos/README.md)).
 
+### A drain that cannot finish
+If the tenant has a transaction that does not end (a long one, or a client idle in a transaction), the drain waits for it, holding the
+tenant's new transactions, until `-drain-timeout`, then gives up; two seconds later it tries again. So for as long as the old
+transaction lasts the tenant's new transactions wait up to the timeout each time, about 10 s in every 12 s with the defaults. The tenant
+stays on its cluster and other tenants are not held. A large transaction on any tenant delays the drain of every tenant that wants to move,
+because the drain waits for the other cluster to have the write. Tested on PostgreSQL 18: a 60 s transaction, a 60 s idle-in-transaction
+client and a 1 GB transaction (loadlab `targets/walpin-drain`). Not tested: a 10 GB `COPY`, other timeouts.
+
 ## Database access
 The role needs `EXECUTE` on `walpin.fence` and `walpin.register`, and the right to
 read `pg_replication_slots` (any role can, for its own view of the slots). Install

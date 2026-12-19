@@ -245,6 +245,14 @@ client, one tenant and a store on a disk that syncs in 3.5 to 4 ms, a write
 transaction took 16.7 ms before and 10.6 ms after (median), a read 12.0 and 8.4 ms;
 the begin's durable write is still before the transaction runs.
 
+### Tail latency
+Measured on 0.41.1 with paced single-statement transactions (8 clients, measured from the scheduled start), one workstation whose
+disk does a synced 8 kB write in about 0.7 ms, PostgreSQL 18 (two rounds) and 19 (one round), 200 and 800 transactions a second.
+Direct to the cluster the median was 0.6 to 1.4 ms and the p99 1.3 to 2.6 ms. Through the proxy the median was 1.6 to 3.0 ms
+(about 1 to 2 ms more), the p99 2.6 to 7 ms and the p99.9 4 to 50 ms, with either store. Two points in one round had a p99 of 0.7 s with
+the PostgreSQL store at 800 a second; a second round and PostgreSQL 19 did not repeat it, and I did not find the cause. A slower
+disk will raise these numbers; see the first paragraph. Details: loadlab `targets/walpin-latency`.
+
 ### What applying client settings costs
 None in round trips. A transaction makes two messages to the cluster at its
 start (the guard, which since 0.33.0 also sets the client's settings and reads

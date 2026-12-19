@@ -95,9 +95,9 @@ T4.4 partial: 8 tags, PostgreSQL 18, loadlab `targets/walpin-upgrade`. See [Upgr
 | ID | Test | Pass | Needs |
 |---|---|---|---|
 | T5.1 | 1,000 then 10,000 tenants, a few busy, most idle, a ramp change | throughput and memory recorded; pin table and `status` stay usable. **Done** (`TestPlanT5_1`, [results](#scale-results-t51)) | T0 |
-| T5.2 | 72-hour soak at about half of peak, with ramp changes every hour | no memory, goroutine, connection or store growth; no error | T0 |
-| T5.3 | Latency at p50/p99/p99.9 through the proxy against a direct connection, for reads, writes and mixed | the added latency is stated in [proxy](proxy.md#cost) with its load | T0 |
-| T5.4 | A 60 s transaction, a 10 GB `COPY`, and an idle-in-transaction client during a drain | the drain times out and cancels cleanly; the tenant stays put; nothing else stalls beyond the timeout | T0 |
+| T5.2 | **Partial (1 hour done)** 72-hour soak at about half of peak, with ramp changes every hour | no memory, goroutine, connection or store growth; no error | T0 |
+| T5.3 | **Partial** Latency at p50/p99/p99.9 through the proxy against a direct connection, for reads, writes and mixed | the added latency is stated in [proxy](proxy.md#cost) with its load | T0 |
+| T5.4 | **Partial** A 60 s transaction, a 10 GB `COPY`, and an idle-in-transaction client during a drain | the drain times out and cancels cleanly; the tenant stays put; nothing else stalls beyond the timeout | T0 |
 | T5.5 | PostgreSQL store pool size and `max_connections` with several proxies | the guidance in [proxy](proxy.md) matches measured limits | T0 |
 | T5.6 | A multi-table application, skewed traffic over many tenants, ramp 0, 1, 5, 25, 0, 25, 100%, about 10 GB | no error or stale read; each tenant's balance equals its orders on both clusters; no replication conflict; everything moves. **Done** ([results](#application-workload-t56)) | T0 |
 
