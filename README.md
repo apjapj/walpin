@@ -203,6 +203,7 @@ behind `walpin proxy`. See [PgBouncer](docs/pgbouncer.md).
 - [The pin store under pg_auto_failover](docs/pg-auto-failover.md)
 - [Failover runbook](docs/runbook-failover.md): choosing and rehearsing `-begin-wait`
 - [Alert runbook](docs/runbook-alerts.md): what to do when each alert fires, and what was tried
+- [Releasing](docs/releasing.md): how a release and the container image are published
 - [Operating: check, status, metrics](docs/operating.md)
 - [Development](docs/development.md)
 - [PgBouncer (optional)](docs/pgbouncer.md)
