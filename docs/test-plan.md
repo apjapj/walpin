@@ -98,7 +98,7 @@ T4.6 partial: [alert runbook](runbook-alerts.md). Reproduced on PostgreSQL 18 (l
 | ID | Test | Pass | Needs |
 |---|---|---|---|
 | T5.1 | 1,000 then 10,000 tenants, a few busy, most idle, a ramp change | throughput and memory recorded; pin table and `status` stay usable. **Done** (`TestPlanT5_1`, [results](#scale-results-t51)) | T0 |
-| T5.2 | **Partial (1 hour done)** 72-hour soak at about half of peak, with ramp changes every hour | no memory, goroutine, connection or store growth; no error | T0 |
+| T5.2 | **Partial (1 hour and 12 hours done)** 72-hour soak at about half of peak, with ramp changes every hour | no memory, goroutine, connection or store growth; no error | T0 |
 | T5.3 | **Partial** Latency at p50/p99/p99.9 through the proxy against a direct connection, for reads, writes and mixed | the added latency is stated in [proxy](proxy.md#cost) with its load | T0 |
 | T5.4 | **Partial** A 60 s transaction, a 10 GB `COPY`, and an idle-in-transaction client during a drain | the drain times out and cancels cleanly; the tenant stays put; nothing else stalls beyond the timeout | T0 |
 | T5.5 | PostgreSQL store pool size and `max_connections` with several proxies | the guidance in [proxy](proxy.md) matches measured limits | T0 |

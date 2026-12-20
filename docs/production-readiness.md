@@ -65,7 +65,7 @@ business-critical systems.
 |---|---|---|
 | Throughput and what limits it | done | [proxy](proxy.md#what-limits-the-postgresql-store) |
 | Many tenants (thousands) | partial | T5.1: 1,000 and 10,000 tenants, 20 busy, both stores, no error or stale read ([results](test-plan.md#scale-results-t51)); thousands busy or connected at once not tested |
-| Long soak (days) without leaks or growth | partial | 1 hour, PostgreSQL store, 12 ramp flips: no error; memory, descriptors and connections still grew slowly at the end, so a leak is not ruled out; 72 hours not run (T5.2) |
+| Long soak (days) without leaks or growth | partial | 12 hours (0.42.0), PostgreSQL store, 143 ramp flips, 12.96 million transactions: none failed; memory, descriptors, threads and connections levelled off after the first one to two hours (proxy 31 to 33 MB, runner 23 to 24 MB over hours 6 to 12); a leak slower than that is not ruled out; no stale-read check in this rig, max stall about 1.5 s with unknown cause; 72 hours not run (T5.2) |
 | Latency added by the proxy at the 99th percentile | partial | p50/p99/p99.9 measured at 200 and 800 transactions a second, PostgreSQL 18 and 19, one fast-disk workstation ([proxy](proxy.md#tail-latency)); a slow disk and other hosts not measured (T5.3) |
 | Large transactions and long transactions during a drain | partial | 60 s, idle-in-transaction and a 1 GB transaction on PostgreSQL 18: the drain times out and the tenant stays; the tenant's own new transactions are held up to the timeout again and again ([runner](runner.md#a-drain-that-cannot-finish)); 10 GB COPY not run (T5.4) |
 
