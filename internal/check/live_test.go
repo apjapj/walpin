@@ -258,3 +258,85 @@ func TestStandbyReadyOnAPrimary(t *testing.T) {
 		t.Fatalf("got %v", rs)
 	}
 }
+
+// The plan's SQL, applied to both clusters, leaves nothing for check to
+// complain about, and the two sides then hand out different numbers.
+func TestPlanSequences(t *testing.T) {
+	ctx := context.Background()
+	b, g := testDB(t, "blue"), testDB(t, "green")
+	for _, c := range []*pgx.Conn{b, g} {
+		exec(t, c, `CREATE SEQUENCE orders_id; CREATE SEQUENCE "Odd Name"; CREATE SEQUENCE fresh;
+			CREATE TABLE items (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, v int);
+			CREATE TABLE legacy (id serial PRIMARY KEY, v int);
+			CREATE SEQUENCE by_ten INCREMENT 10; CREATE SEQUENCE round CYCLE MAXVALUE 100; CREATE SEQUENCE tiny MAXVALUE 50`)
+	}
+	exec(t, b, "CREATE SEQUENCE inter_id INCREMENT 2; CREATE SEQUENCE blue_only")
+	exec(t, g, "CREATE SEQUENCE inter_id START 2 INCREMENT 2")
+	exec(t, b, `SELECT setval('orders_id', 5000), nextval('"Odd Name"'); INSERT INTO items (v) SELECT generate_series(1, 30); INSERT INTO legacy (v) VALUES (1)`)
+	exec(t, g, "SELECT setval('orders_id', 7001); INSERT INTO items (v) VALUES (1)")
+
+	p, err := check.PlanSequences(ctx, b, g, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(p.Blue, "\n") + "\n--\n" + strings.Join(p.Green, "\n")
+	for _, w := range []string{
+		"ALTER SEQUENCE public.orders_id INCREMENT BY 2 START WITH 8003 RESTART;", // above green's 7001 plus 1000, odd
+		"ALTER SEQUENCE public.orders_id INCREMENT BY 2 START WITH 8004 RESTART;",
+		`ALTER SEQUENCE public."Odd Name" INCREMENT BY 2 START WITH 1003 RESTART;`,
+		"ALTER SEQUENCE public.fresh INCREMENT BY 2 START WITH 1001 RESTART;",
+		"ALTER SEQUENCE public.items_id_seq INCREMENT BY 2 START WITH 1031 RESTART;",
+		"ALTER SEQUENCE public.legacy_id_seq INCREMENT BY 2 START WITH 1003 RESTART;",
+	} {
+		if !strings.Contains(all, w) {
+			t.Errorf("missing %s in\n%s", w, all)
+		}
+	}
+	if len(p.Blue) != 5 || len(p.Green) != 5 {
+		t.Errorf("%d statements for blue, %d for green:\n%s", len(p.Blue), len(p.Green), all)
+	}
+	if strings.Join(p.Fine, ",") != "public.inter_id" {
+		t.Errorf("fine: %v", p.Fine)
+	}
+	skipped := strings.Join(p.Skipped, "\n")
+	for _, w := range []string{"public.blue_only: only on blue", "public.by_ten: steps by 10", "public.round: cycles", "public.tiny: no room"} {
+		if !strings.Contains(skipped, w) {
+			t.Errorf("missing %q in skipped:\n%s", w, skipped)
+		}
+	}
+
+	for _, s := range p.Blue {
+		exec(t, b, s)
+	}
+	for _, s := range p.Green {
+		exec(t, g, s)
+	}
+	for _, r := range check.Sequences(ctx, b, g) {
+		for _, n := range []string{"orders_id", "Odd Name", "fresh", "items_id_seq", "legacy_id_seq"} {
+			if r.Level != check.OK && strings.Contains(r.Message, "sequence public."+n) {
+				t.Errorf("after the plan: %s: %s", r.Level, r.Message)
+			}
+		}
+	}
+	// Different numbers from now on, also through the identity column.
+	seen := map[int64]string{}
+	for side, c := range map[string]*pgx.Conn{"blue": b, "green": g} {
+		for range 50 {
+			for _, q := range []string{"SELECT nextval('orders_id')", "INSERT INTO items (v) VALUES (2) RETURNING id + 1000000"} {
+				var v int64
+				if err := c.QueryRow(ctx, q).Scan(&v); err != nil {
+					t.Fatal(err)
+				}
+				if other, dup := seen[v]; dup && other != side {
+					t.Fatalf("%s: %d was handed out on both sides", q, v)
+				}
+				seen[v] = side
+			}
+		}
+	}
+	// A second plan has nothing left to do for them.
+	p2, err := check.PlanSequences(ctx, b, g, 1000)
+	if err != nil || len(p2.Blue) != 0 || len(p2.Fine) != 6 {
+		t.Fatalf("second plan: %v %v fine %v", err, p2.Blue, p2.Fine)
+	}
+}

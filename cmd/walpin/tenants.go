@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"unicode"
 )
 
 // readTenants reads a -tenants-file: names one per line, or several separated
@@ -31,6 +32,9 @@ func readTenants(path string) ([]string, error) {
 			}
 			if strings.ContainsAny(name, " \t#") {
 				return nil, fmt.Errorf("tenants file line %d: a name holds a space or #; comments need their own line", n)
+			}
+			if strings.IndexFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) >= 0 {
+				return nil, fmt.Errorf("tenants file line %d: a name holds a control character or a space", n)
 			}
 			if !seen[name] {
 				seen[name] = true

@@ -235,7 +235,8 @@ func parseBytes(s string) (int64, error) {
 		}
 	}
 	n, err := strconv.ParseFloat(s, 64)
-	if err != nil || n < 0 {
+	// Not NaN, and nothing an int64 cannot hold (8 EiB).
+	if v := n * float64(mult); err != nil || !(v >= 0 && v < 1<<63) {
 		return 0, fmt.Errorf("want a size such as 0, 512MiB or 1GiB")
 	}
 	return int64(n * float64(mult)), nil

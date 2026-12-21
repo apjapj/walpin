@@ -30,7 +30,8 @@ FAIL. It checks:
   used inside the other's range; WARN if they overlap but nothing has collided
   yet, if a side has used 80% or more of its range, if a sequence cycles or
   exists on one side only. Sequences that step by the same N from different
-  offsets are accepted as interleaved.
+  offsets are accepted as interleaved. `walpin sequences` prints the SQL that
+  makes them so, see [below](#sequences-walpin-sequences).
 - **WAL held by replication slots**, every slot: WARN above `-wal-warn`
   (default `1GiB`; `0` turns it off), FAIL above `-wal-fail` (default off) or if
   the slot has lost WAL; WARN if the retained amount cannot be read.
@@ -115,6 +116,38 @@ sequence's start, range and position (they should differ, see `check`), views,
 functions, triggers, privileges and extensions. A tenant-level constraint that
 spans tenants is not looked for. Run it after every schema change and before
 every move.
+
+## Sequences: `walpin sequences`
+
+Logical replication does not carry sequences, so two clusters that both take writes hand out
+the same numbers unless each has its own. `walpin sequences -blue DSN -green DSN` prints SQL
+that splits them; it changes nothing itself.
+
+```
+-- fine as it is: public.inter_id
+-- NOT planned, decide by hand: public.by_ten: steps by 10 on blue and 10 on green; only sequences that step by 1 are planned
+
+-- On blue:
+ALTER SEQUENCE public.orders_id INCREMENT BY 2 START WITH 108003 RESTART;
+
+-- On green:
+ALTER SEQUENCE public.orders_id INCREMENT BY 2 START WITH 108004 RESTART;
+```
+
+- Both clusters step by 2, blue takes odd numbers and green even ones, starting `-gap`
+  (default 100000) above the highest number either has handed out. The gap must cover what is
+  handed out between running the command and applying its SQL, and what sessions hold in a
+  sequence cache.
+- Run it **before any tenant moves**, while only blue takes writes, then run `walpin check`.
+- Numbers jump by the gap and then go up twice as fast: a sequence uses its range twice as
+  quickly. `integer` keys near two thousand million are the ones to look at.
+- It covers sequences behind `serial` and identity columns. It leaves alone, and lists,
+  sequences that exist on one side only, do not step by 1, cycle, or have no room.
+- A sequence created later needs the same treatment: run it again after schema changes.
+
+**Tested** on the dev clusters (`TestPlanSequences`): the SQL applies, `walpin check` then
+accepts the sequences, 50 values from each side do not collide, and a second run proposes
+nothing. Not tested: applying it while both clusters take writes.
 
 ## What is pinned? `walpin status`
 ```bash

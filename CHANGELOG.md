@@ -28,6 +28,10 @@
   digest of the body), triggers and whether they are enabled, extensions by version, and row-level security with its
   policies. Objects that belong to an extension are left to the extension's version. Tested on the dev clusters.
 - Metrics `walpin_store_batches_total` and `walpin_store_batched_calls_total` for the batches.
+- `walpin sequences -blue DSN -green DSN`: prints, and does not run, the SQL that makes same-named sequences on the two
+  clusters hand out different numbers (both step by 2, blue odd, green even, starting above the highest number used plus
+  `-gap`). Sequences that already cannot collide, step by something other than 1, cycle or have no room are listed and left
+  alone. Tested on the dev clusters, with identity and serial columns.
 - `-tls-client-ca-file` on the proxy: every client must present a certificate signed by one of the given authorities, and
   still logs in with its password. The name in the certificate is not compared with the user. Tested with pgx.
 - `-report-session-state` on the proxy: counts (`walpin_proxy_session_state_total{kind}`) and logs, once for each tenant and
@@ -38,6 +42,10 @@
   is no step to run yet (the schema has not changed), so both report "nothing to do". A proxy or runner on an older store now
   names the command, and on a newer store says to upgrade walpin. Rules and limits in
   [docs/pin-store.md](docs/pin-store.md#schema-versions).
+### Fixed
+- A tenants file accepted a name with a control character inside it (a carriage return in the middle of a line, for example),
+  and `-max-lag`-style sizes such as `Inf` or `1e30` became a negative number instead of an error. Both found by the new
+  fuzz tests of the file parsers (LSN, ramp file, auth file, client options, tenants file, sizes).
 ### Tested
 - Stall rig (loadlab `walpin-stall`, one tenant, 800 writes a second, PostgreSQL 18, one workstation): with `Complete` batched
   12 of 12 runs kept up, p50 4.95 to 5.55 ms, p99 7.7 to 8.4 ms. Runs with `Begin` batched too: see [docs/proxy.md](docs/proxy.md).
