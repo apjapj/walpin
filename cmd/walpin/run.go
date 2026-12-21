@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -283,6 +282,8 @@ func proxyCmd(args []string) int {
 	authFile := fs.String("auth-file", envOr("WALPIN_AUTH_FILE", ""), "users in PgBouncer's auth_file format, reread on SIGHUP (env WALPIN_AUTH_FILE)")
 	tlsCert := fs.String("tls-cert-file", "", "server certificate (PEM); with -tls-key-file, makes TLS mandatory")
 	tlsKey := fs.String("tls-key-file", "", "server private key (PEM)")
+	tlsClientCA := fs.String("tls-client-ca-file", "", "certificate authorities (PEM): every client must present a certificate signed by one of them, as well as logging in; needs -tls-cert-file")
+	reportState := fs.Bool("report-session-state", false, "count and log what clients leave on a connection between transactions (temporary tables, session advisory locks, LISTEN, SQL PREPARE, WITH HOLD cursors); one more query after every transaction")
 	metrics := fs.String("metrics-listen", "", "host:port to serve /metrics, /healthz and /readyz on; no authentication, so keep it private")
 	shutdownTimeout := fs.Duration("shutdown-timeout", 30*time.Second, "on SIGTERM, how long transactions in flight may finish before the proxy exits anyway")
 	lease := fs.Duration("lease-ttl", 10*time.Second, "how long a heartbeat keeps this proxy alive; after that the runner reaps it")
@@ -353,14 +354,10 @@ func proxyCmd(args []string) int {
 			return 1
 		}
 	}
-	var tlsConf *tls.Config
-	if *tlsCert != "" || *tlsKey != "" {
-		pair, err := tls.LoadX509KeyPair(*tlsCert, *tlsKey)
-		if err != nil {
-			log.Printf("walpin proxy: TLS: %v", err)
-			return 1
-		}
-		tlsConf = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+	tlsConf, err := tlsConfig(*tlsCert, *tlsKey, *tlsClientCA)
+	if err != nil {
+		log.Printf("walpin proxy: TLS: %v", err)
+		return 1
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -398,10 +395,11 @@ func proxyCmd(args []string) int {
 	starting.done("role check")
 	p, err := proxy.Start(ctx, proxy.Options{
 		Store: s, BlueDSN: *blue, GreenDSN: *green, LSN: c, Guard: c, LeaseTTL: *lease, Listen: *listen, Users: users, TLS: tlsConf,
-		Tenants:   names,
-		Preferred: func(t string) pin.Cluster { return rmp.Preferred(*migration, t) },
-		Logf:      log.Printf,
-		Step:      starting.done,
+		Tenants:            names,
+		Preferred:          func(t string) pin.Cluster { return rmp.Preferred(*migration, t) },
+		Logf:               log.Printf,
+		Step:               starting.done,
+		ReportSessionState: *reportState,
 
 		AllowIgnoredSettings: *allowIgnored,
 		BeginWait:            *beginWait,

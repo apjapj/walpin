@@ -52,6 +52,8 @@ walpin proxy -store /var/lib/walpin/pins.db -tenants acme,globex \
 | `-listen` | `127.0.0.1:6432` | `host:port`. Anything but loopback needs `-auth-file` and TLS |
 | `-auth-file` | `$WALPIN_AUTH_FILE` | Client logins, see below |
 | `-tls-cert-file`, `-tls-key-file` | none | Server certificate and key (PEM). Setting them makes TLS mandatory |
+| `-tls-client-ca-file` | none | Certificate authorities (PEM). Every client must present a certificate signed by one of them, and still logs in with its password. See [client certificates](#client-certificates) |
+| `-report-session-state` | off | Count and log what clients leave on a connection between transactions. See [finding session state](#finding-session-state-before-a-move) |
 | `-lease-ttl` | 10s | How long a heartbeat keeps the proxy alive |
 | `-max-conns` | 20 | Most connections to each cluster, shared by all clients. Each cluster must allow this many, plus what else connects |
 | `-max-client-conns` | 1000 | Most client connections at once; more are refused with SQLSTATE 53300 ("pg-proxy is at capacity"). Also the most per user. Each costs memory and a file descriptor: raise `ulimit -n` to match |
@@ -128,9 +130,27 @@ read `globex`'s rows with SQL. Trusted applications only; see
 [SECURITY.md](../SECURITY.md). Without `-auth-file` there are no users and no
 limits.
 
-TLS is server-side only: no client certificates. It needs TLS 1.2 or later.
+TLS needs 1.2 or later.
 Traffic from the proxy to the clusters is set by the connection strings, for
 example `sslmode=verify-full` and `sslrootcert=...`.
+
+### Client certificates
+With `-tls-client-ca-file` the proxy accepts a connection only from a client that presents a
+certificate signed by one of the authorities in that file (`sslcert` and `sslkey` in libpq).
+The client then logs in with its user and password as before.
+
+- It is a second lock, not a login: the name in the certificate is **not** compared with the
+  user, so any valid certificate may log in as any user whose password it knows. Logging in by
+  certificate alone, as PostgreSQL's `cert` method does, is not possible with the library walpin
+  uses (see [next steps](next-steps.md)).
+- The file is read at start. A changed file needs a restart; there is no revocation list.
+- An authority whose own certificate is limited to server use (extended key usage) cannot sign
+  client certificates: such clients are refused with "bad certificate".
+
+**Tested** on the dev clusters with pgx (`TestClientCertificate`): a certificate from the
+authority gets in with the right password; no certificate, a certificate from another
+authority, and a good certificate with a wrong password are refused. Not tested: other drivers,
+intermediate authorities.
 
 **Changing users:** edit the file and send the proxy `SIGHUP`; the log says
 `users reloaded: 2`. New logins follow the new file. Connections already open
@@ -671,6 +691,27 @@ transaction left behind (tested in `test/proxy/session_test.go`):
 
 An autocommit statement is a transaction of its own.
 
+### Finding session state before a move
+An application that relies on any row of the table above breaks behind the proxy, and it is
+better to learn that in a rehearsal. With `-report-session-state` the proxy asks the cluster,
+after each transaction and before it cleans the connection, what the client left there:
+temporary tables, session advisory locks, `LISTEN`, SQL `PREPARE` and `WITH HOLD` cursors. It
+logs each kind once for each tenant and counts every occurrence in
+`walpin_proxy_session_state_total{kind}`.
+
+- It reports what is there, so it also sees what functions and triggers did, and it does not
+  report state that ended with the transaction (`ON COMMIT DROP` tables, transaction-level
+  advisory locks, `SET LOCAL`).
+- It does not see sequence state (`currval`): PostgreSQL has no list of it. Settings are
+  reported separately, see below.
+- It is one more query on the cluster after every transaction, sent with the clean-up, after
+  the client has its answer. It reads `pg_locks`, which is costly on a busy server. Its cost
+  was not measured: use it in a rehearsal or for a while, not as a permanent setting.
+- It only reports. The state is removed as before.
+
+**Tested** on the dev clusters (`TestReportSessionState`): each of the five kinds is reported
+once, and transaction-level state is not.
+
 ### Client settings
 The library does not forward a client's settings, and the proxy resets the
 connection when a transaction ends. So walpin keeps them itself (since 0.33.0):
@@ -779,8 +820,8 @@ health code; the suites passed on it. v0.2.0 replaced `Backend.Acquire` with `Ba
 ## Limits
 Early software, not yet for production use: see [limits](limits.md) and
 [production readiness](production-readiness.md) before it meets real data.
-- Logins are SCRAM-SHA-256 only, from a file read at start and on `SIGHUP`. No
-  client certificates, no LDAP or `auth_query`.
+- Logins are SCRAM-SHA-256 only, from a file read at start and on `SIGHUP`. A client
+  certificate can be required as well, but not used as the login. No LDAP or `auth_query`.
 - A user may reach every tenant unless the auth file [limits it](#limiting-a-user-to-some-tenants); the limit is on the name used at login, not on rows.
 - **Read detection needs PostgreSQL 18** (per-backend WAL counters). On an older
   server every transaction counts as a write: safe, but pins last longer.

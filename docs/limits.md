@@ -45,7 +45,7 @@ tooling, run by the author. Version numbers are the ones tested, not a promise.
 | Pin store | In memory (tests), SQLite (one host), PostgreSQL (several hosts). Each tested; see [pin stores](pin-store.md) for what is and is not tested, including one scripted failover |
 | Wire protocol | Simple and extended protocol, prepared statements, transactions, rollback, savepoints, errors, eight parallel connections |
 | Drivers | pgx, pgJDBC 42.7.15, psycopg 3.3.10, node-postgres 8.23.1, lib/pq 1.12.3, asyncpg 0.30.0, Go `database/sql` with pgx's stdlib driver (`test/drivers/run.sh`). COPY, cancel and pipeline mode where that driver has them |
-| Logins and TLS | SCRAM-SHA-256 only; server-side TLS 1.2 or later; no client certificates, LDAP or `auth_query` |
+| Logins and TLS | SCRAM-SHA-256 only; server-side TLS 1.2 or later; a client certificate can be required as well (`-tls-client-ca-file`, since 0.43.0) but does not replace the password; no LDAP or `auth_query` |
 | Proxy crash | A dead proxy's in-flight transactions are cleared by the reaper |
 | Throughput | About 2,700 transactions a second through the proxy on 4 CPUs in the author's setup, with the PostgreSQL store. Measure your own workload ([proxy](proxy.md#what-limits-the-postgresql-store)) |
 

@@ -28,6 +28,12 @@
   digest of the body), triggers and whether they are enabled, extensions by version, and row-level security with its
   policies. Objects that belong to an extension are left to the extension's version. Tested on the dev clusters.
 - Metrics `walpin_store_batches_total` and `walpin_store_batched_calls_total` for the batches.
+- `-tls-client-ca-file` on the proxy: every client must present a certificate signed by one of the given authorities, and
+  still logs in with its password. The name in the certificate is not compared with the user. Tested with pgx.
+- `-report-session-state` on the proxy: counts (`walpin_proxy_session_state_total{kind}`) and logs, once for each tenant and
+  kind, the temporary tables, session advisory locks, `LISTEN`, SQL `PREPARE` and `WITH HOLD` cursors that clients leave
+  between transactions, so that an application can be checked before it is moved. One more query after every transaction;
+  its cost was not measured. See [docs/proxy.md](docs/proxy.md#finding-session-state-before-a-move).
 - `walpin store version` and `walpin store upgrade [-dry-run]`: the way in for future changes to the pin store's schema. There
   is no step to run yet (the schema has not changed), so both report "nothing to do". A proxy or runner on an older store now
   names the command, and on a newer store says to upgrade walpin. Rules and limits in

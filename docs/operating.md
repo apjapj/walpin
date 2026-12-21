@@ -222,6 +222,7 @@ or a private network. Metrics are aggregates; no tenant is named.
 | `walpin_proxy_pending_completions` | The proxy: ended transactions it is still trying to record |
 | `walpin_proxy_refused_logins_total` | The proxy: logins refused for [settings](proxy.md#client-settings) it cannot apply |
 | `walpin_proxy_ignored_settings_total{when}` | The proxy: client settings that did not take effect, at `login` or in a `session` (not those [applied](proxy.md#client-settings)) |
+| `walpin_proxy_session_state_total{kind}` | The proxy, with `-report-session-state`: transactions that left session state the proxy removed. Not zero means an application relies on state that does not survive; see [proxy](proxy.md#finding-session-state-before-a-move) |
 | `walpin_ramp_percent`, `walpin_ramp_overrides` | The proxy: current ramp, and tenants fixed by the ramp file |
 | `walpin_runner_drains_total{outcome}` | The runner: drains started, done and failed |
 | `walpin_runner_held_seconds` | The runner: how long it has held every pin and drain back because the pin store's timeline is not recorded yet (after a store failover, it waits for replication first); 0 if not held. Alert above a few minutes |

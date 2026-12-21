@@ -66,6 +66,11 @@ type Config struct {
 	// Stale is called when a cluster says the pin store that recorded a
 	// transaction is out of date. It may be called more than once.
 	Stale func(cluster pin.Cluster)
+	// ReportSessionState asks the cluster, after every transaction, what the
+	// client left on the connection that the proxy is about to remove
+	// (temporary tables, session advisory locks, LISTEN, SQL PREPARE, WITH HOLD
+	// cursors), counts it and logs it once for each tenant and kind.
+	ReportSessionState bool
 }
 
 // Inventory implements server.Inventory: one logical database per tenant.
@@ -79,8 +84,8 @@ type Inventory struct {
 	// background, see pinLink.Release.
 	ending sync.WaitGroup
 	// What has been logged already, see onceLog.
-	atLoginLog, sessionLog, retryLog onceLog
-	giveUpLog                        throttle
+	atLoginLog, sessionLog, retryLog, leftLog onceLog
+	giveUpLog                                 throttle
 	// states holds what is applied to each client session's transactions,
 	// by the name given to it at login. pending are those not yet registered.
 	states    sync.Map
@@ -111,6 +116,8 @@ type stats struct {
 	// counts settings a client asked for and did not get, at login or later.
 	refusedLogins atomic.Uint64
 	ignored       [2]atomic.Uint64
+	// sessionState counts transactions that left session state, by kind.
+	sessionState [5]atomic.Uint64 // one for each of sessionKinds
 }
 
 func clusterIndex(c pin.Cluster) int {
@@ -148,6 +155,13 @@ func (i *Inventory) WriteMetrics(w io.Writer) {
 	fmt.Fprintln(w, "# TYPE walpin_proxy_ignored_settings_total counter")
 	fmt.Fprintf(w, "walpin_proxy_ignored_settings_total{when=\"login\"} %d\n", i.stats.ignored[atLogin].Load())
 	fmt.Fprintf(w, "walpin_proxy_ignored_settings_total{when=\"session\"} %d\n", i.stats.ignored[inSession].Load())
+	if i.cfg.ReportSessionState {
+		fmt.Fprintln(w, "# HELP walpin_proxy_session_state_total Transactions that left session state on the connection, which the proxy removed, by kind (-report-session-state).")
+		fmt.Fprintln(w, "# TYPE walpin_proxy_session_state_total counter")
+		for k, kind := range sessionKinds {
+			fmt.Fprintf(w, "walpin_proxy_session_state_total{kind=%q} %d\n", kind.name, i.stats.sessionState[k].Load())
+		}
+	}
 	fmt.Fprintln(w, "# HELP walpin_proxy_pending_completions Ended transactions not yet recorded in the pin store; the proxy is retrying them.")
 	fmt.Fprintln(w, "# TYPE walpin_proxy_pending_completions gauge")
 	fmt.Fprintf(w, "walpin_proxy_pending_completions %d\n", i.retry.pending.Load())
@@ -177,7 +191,7 @@ func New(cfg Config) (*Inventory, error) {
 	if cfg.RecordTimeout <= 0 {
 		cfg.RecordTimeout = 5 * time.Second
 	}
-	i := &Inventory{cfg: cfg, retry: newRetrier(), atLoginLog: onceLog{limit: 100}, retryLog: onceLog{limit: 1000}, pending: map[string]time.Time{}}
+	i := &Inventory{cfg: cfg, retry: newRetrier(), atLoginLog: onceLog{limit: 100}, retryLog: onceLog{limit: 1000}, leftLog: onceLog{limit: 1000}, pending: map[string]time.Time{}}
 	i.SetTenants(cfg.Tenants)
 	return i, nil
 }
@@ -553,7 +567,15 @@ func (l *pinLink) afterLeave() error {
 		}
 	}
 	// After the count is read: dropping temporary tables writes WAL.
-	if _, _, err := l.ends(context.Background(), scrub); err != nil {
+	clean := scrub
+	if cfg.ReportSessionState {
+		clean = sessionLeft + "; " + scrub
+	}
+	left, _, err := l.ends(context.Background(), clean)
+	if err == nil && cfg.ReportSessionState {
+		l.b.inv.leftBehind(l.b.tenant, left)
+	}
+	if err != nil {
 		cfg.Logf("tenant %s: cannot clean the connection, closing it: %v", l.b.tenant, strings.TrimSpace(err.Error()))
 		l.Link.ForceClose()
 	}
