@@ -62,6 +62,25 @@ func WithPoolSize(n int) Option {
 	}
 }
 
+// autoDirectCalls stands for the default number of direct calls: what the pool
+// has left after one connection for each flusher, half for Begin and half for
+// Complete, so that direct calls and batches together never need more
+// connections than there are. With the default pool of 32 that is 13 each.
+const autoDirectCalls = -1
+
+// WithDirectCalls sets how many Begin calls, and how many Complete calls, may
+// run as single statements at once, one for each tenant at most. Calls beyond
+// that, and further calls for a tenant that has one running, go in batches.
+// Zero sends every call through a batch. Negative values are ignored. The
+// default follows the pool size.
+func WithDirectCalls(n int) Option {
+	return func(s *Store) {
+		if n >= 0 {
+			s.directCalls = n
+		}
+	}
+}
+
 var errClosed = errors.New("pin store is closed")
 
 // queue collects calls and hands them in batches to flush, from n goroutines. A
@@ -75,14 +94,18 @@ type queue[R any] struct {
 	once    sync.Once
 	closed  bool
 	fail    func(*R, error)
-	// direct limits the calls that skip the queue and run alone.
-	direct chan struct{}
+	// direct holds the tenants that have a call running as a statement of its
+	// own, outside the queue; directMax bounds how many there may be.
+	direct    map[string]struct{}
+	directMax int
+	// flushing counts the batches being written.
+	flushing int
 	// batches, calls and multi count what was flushed: batches, calls in them, and batches of more than one call.
 	batches, calls, multi atomic.Int64
 }
 
-func newQueue[R any](n int, flush func([]*R), fail func(*R, error)) *queue[R] {
-	q := &queue[R]{wake: make(chan struct{}, 1), stop: make(chan struct{}), fail: fail, direct: make(chan struct{}, 1)}
+func newQueue[R any](n, direct int, flush func([]*R), fail func(*R, error)) *queue[R] {
+	q := &queue[R]{wake: make(chan struct{}, 1), stop: make(chan struct{}), fail: fail, direct: map[string]struct{}{}, directMax: direct}
 	for range n {
 		q.wg.Add(1)
 		go func() {
@@ -106,6 +129,9 @@ func newQueue[R any](n int, flush func([]*R), fail func(*R, error)) *queue[R] {
 						q.multi.Add(1)
 					}
 					flush(reqs)
+					q.mu.Lock()
+					q.flushing--
+					q.mu.Unlock()
 				}
 			}
 		}()
@@ -126,20 +152,35 @@ func (q *queue[R]) take() []*R {
 	n := min(len(q.pending), maxBatch)
 	reqs := q.pending[:n:n]
 	q.pending = q.pending[n:]
+	if n > 0 {
+		q.flushing++
+	}
 	return reqs
 }
 
-// alone reports whether the caller may run its call as a statement of its own
-// right now, because nobody else is doing so; the caller then calls release.
-// Under light load every call goes this way and nothing waits for a batch; when
-// more arrive than n, the rest queue and go together.
-func (q *queue[R]) alone() (release func(), ok bool) {
-	select {
-	case q.direct <- struct{}{}:
-		return func() { <-q.direct }, true
-	default:
+// alone reports whether the caller may run its call for tenant as a statement
+// of its own right now; the caller then calls release. It may when no other
+// call for that tenant is doing so, fewer than directMax calls are, and nothing
+// is queued or being written as a batch.
+//
+// So a proxy whose tenants each have one transaction at a time sends every call
+// directly, exactly as without batching, and nothing waits for a flusher. As
+// soon as calls pile up, on one tenant or because directMax is reached, they
+// queue, and while a batch is on its way every new call joins the next one:
+// under load nearly everything goes in batches, which is where they pay, and
+// one busy tenant's pin row is never updated by many statements at once.
+func (q *queue[R]) alone(tenant string) (release func(), ok bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if _, busy := q.direct[tenant]; busy || len(q.direct) >= q.directMax || q.flushing > 0 || len(q.pending) > 0 {
 		return nil, false
 	}
+	q.direct[tenant] = struct{}{}
+	return func() {
+		q.mu.Lock()
+		delete(q.direct, tenant)
+		q.mu.Unlock()
+	}, true
 }
 
 // add queues r; it reports false if the queue is closed.
@@ -170,11 +211,14 @@ func (q *queue[R]) close() {
 }
 
 func (s *Store) startBatchers() {
+	if s.directCalls == autoDirectCalls {
+		s.directCalls = max(1, (int(s.pool.Config().MaxConns)-s.completeFlushers-s.beginFlushers)/2)
+	}
 	if s.completeFlushers > 0 {
-		s.completes = newQueue(s.completeFlushers, s.flushCompletes, func(r *completeReq, err error) { r.done <- err })
+		s.completes = newQueue(s.completeFlushers, s.directCalls, s.flushCompletes, func(r *completeReq, err error) { r.done <- err })
 	}
 	if s.beginFlushers > 0 {
-		s.begins = newQueue(s.beginFlushers, s.flushBegins, func(r *beginReq, err error) { r.done <- beginRes{err: err} })
+		s.begins = newQueue(s.beginFlushers, s.directCalls, s.flushBegins, func(r *beginReq, err error) { r.done <- beginRes{err: err} })
 	}
 }
 
@@ -193,7 +237,10 @@ type completeReq struct {
 	tenant string
 	lsn    int64
 	now    int64
-	done   chan error
+	// read: the transaction wrote nothing, so only its record goes and the
+	// pin stays as it was (CompleteRead).
+	read bool
+	done chan error
 }
 
 // completeBatch deletes the records and advances each tenant's pin once, to the
@@ -204,12 +251,12 @@ type completeReq struct {
 // tenant order, as Release does, so two batches and a Release cannot wait for
 // each other.
 const completeBatch = `WITH b AS (
-  SELECT * FROM unnest($1::bigint[], $2::text[], $3::bigint[]) AS t(id, tenant, lsn)
+  SELECT * FROM unnest($1::bigint[], $2::text[], $3::bigint[], $6::boolean[]) AS t(id, tenant, lsn, write)
 ), d AS (
   DELETE FROM walpin_store.txns x USING b
   WHERE x.id = b.id AND x.tenant = b.tenant AND x.holder = $4 RETURNING x.id, x.tenant
 ), m AS (
-  SELECT b.tenant, max(b.lsn) AS lsn FROM b JOIN d ON d.id = b.id AND d.tenant = b.tenant GROUP BY b.tenant
+  SELECT b.tenant, max(b.lsn) AS lsn FROM b JOIN d ON d.id = b.id AND d.tenant = b.tenant WHERE b.write GROUP BY b.tenant
 ), u AS (
   UPDATE walpin_store.pins p SET lsn = greatest(p.lsn, m.lsn), last_write = $5 FROM m WHERE p.tenant = m.tenant
 )
@@ -224,10 +271,17 @@ func (s *Store) flushCompletes(reqs []*completeReq) {
 	ids := make([]int64, len(reqs))
 	tenants := make([]string, len(reqs))
 	lsns := make([]int64, len(reqs))
+	writes := make([]bool, len(reqs))
+	// Only the pins that a write will advance are locked: a read leaves its
+	// pin alone, as CompleteRead does.
+	written := []string{}
 	var now int64
 	for i, r := range reqs {
-		ids[i], tenants[i], lsns[i] = r.id, r.tenant, r.lsn
-		now = max(now, r.now)
+		ids[i], tenants[i], lsns[i], writes[i] = r.id, r.tenant, r.lsn, !r.read
+		if !r.read {
+			written = append(written, r.tenant)
+			now = max(now, r.now)
+		}
 	}
 	deleted := map[int64]bool{}
 	// Both statements go in one message and run as one transaction: one round
@@ -235,8 +289,8 @@ func (s *Store) flushCompletes(reqs []*completeReq) {
 	err := s.statement(context.Background(), func(ctx context.Context, q *pgxpool.Conn) error {
 		clear(deleted)
 		var b pgx.Batch
-		b.Queue("SELECT 1 FROM walpin_store.pins WHERE tenant = ANY($1) ORDER BY tenant FOR NO KEY UPDATE", tenants)
-		b.Queue(completeBatch, ids, tenants, lsns, string(s.holder), now)
+		b.Queue("SELECT 1 FROM walpin_store.pins WHERE tenant = ANY($1) ORDER BY tenant FOR NO KEY UPDATE", written)
+		b.Queue(completeBatch, ids, tenants, lsns, string(s.holder), now, writes)
 		br := q.SendBatch(ctx, &b)
 		defer br.Close()
 		if _, err := br.Exec(); err != nil {
@@ -271,12 +325,12 @@ func (s *Store) flushCompletes(reqs []*completeReq) {
 }
 
 // complete ends one transaction, queueing it for a batch if batching is on.
-func (s *Store) complete(ctx context.Context, tenant string, t pin.Token, v int64) error {
-	r := &completeReq{id: int64(t), tenant: tenant, lsn: v, now: s.now().UnixNano()}
+func (s *Store) complete(ctx context.Context, tenant string, t pin.Token, v int64, read bool) error {
+	r := &completeReq{id: int64(t), tenant: tenant, lsn: v, now: s.now().UnixNano(), read: read}
 	if s.completes == nil {
 		return s.completeOne(ctx, r)
 	}
-	if release, ok := s.completes.alone(); ok {
+	if release, ok := s.completes.alone(tenant); ok {
 		defer release()
 		return s.completeOne(ctx, r)
 	}

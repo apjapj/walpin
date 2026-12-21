@@ -38,7 +38,7 @@ func (s *Store) beginOnce(ctx context.Context, tenant string, preferred pin.Clus
 	if s.begins == nil {
 		return s.beginAlone(ctx, tenant, preferred, now)
 	}
-	if release, ok := s.begins.alone(); ok {
+	if release, ok := s.begins.alone(tenant); ok {
 		defer release()
 		return s.beginAlone(ctx, tenant, preferred, now)
 	}

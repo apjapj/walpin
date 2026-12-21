@@ -496,9 +496,14 @@ func BenchmarkCompleteOneTenant(b *testing.B) {
 // longer before it commits, standing in for a store that waits for a synchronous
 // standby: the connection and the locks are held for the wait.
 func BenchmarkManyTenants(b *testing.B) {
-	for _, pool := range []int{4, 8, 32, 64} {
-		for _, fl := range [][2]int{{0, 0}, {2, 0}, {2, 4}, {4, 8}} {
-			b.Run(fmt.Sprintf("pool=%d/complete=%d,begin=%d", pool, fl[0], fl[1]), func(b *testing.B) {
+	par := 8 // times -cpu: 64 goroutines at -cpu 8; WALPIN_BENCH_PAR=1 is light load
+	if v, err := strconv.Atoi(os.Getenv("WALPIN_BENCH_PAR")); err == nil && v > 0 {
+		par = v
+	}
+	for _, pool := range []int{8, 32} {
+		// Flushers for Complete and Begin, and calls that may go directly.
+		for _, fl := range [][3]int{{0, 0, 0}, {2, 4, 0}, {2, 4, 1}, {2, 4, autoDirectCalls}} {
+			b.Run(fmt.Sprintf("pool=%d/complete=%d,begin=%d,direct=%d", pool, fl[0], fl[1], fl[2]), func(b *testing.B) {
 				ctx := context.Background()
 				base := newStore(b)
 				dsn := base + fmt.Sprintf(" pool_max_conns=%d", pool)
@@ -514,13 +519,13 @@ func BenchmarkManyTenants(b *testing.B) {
 					}
 					c.Close(ctx)
 				}
-				s, err := Open(ctx, dsn, 0, nil, WithCompleteFlushers(fl[0]), WithBeginFlushers(fl[1]))
+				s, err := Open(ctx, dsn, 0, nil, WithCompleteFlushers(fl[0]), WithBeginFlushers(fl[1]), WithDirectCalls(fl[2]))
 				if err != nil {
 					b.Fatal(err)
 				}
 				defer s.Close()
 				var lsn, n atomic.Int64
-				b.SetParallelism(8)
+				b.SetParallelism(par)
 				b.ResetTimer()
 				b.RunParallel(func(pb *testing.PB) {
 					tn := fmt.Sprintf("t%d", n.Add(1)%16)
@@ -670,7 +675,7 @@ func TestCancelledQueuedBeginLeavesNoRecord(t *testing.T) {
 	if err := s.CompleteRead(ctx, "a", tok); err != nil {
 		t.Fatal(err)
 	}
-	release, ok := s.begins.alone() // so the calls below queue
+	release, ok := s.begins.alone("a") // so the calls below queue
 	if !ok {
 		t.Fatal("the direct slot is taken")
 	}
@@ -826,4 +831,74 @@ func TestBatchesReleaseAndDrainsTogether(t *testing.T) {
 	t.Logf("%d transactions, %d pins released, %d drained; deadlocks broken and retried: proxy %d, runner %d; Begin batches %d (%d with several calls), Complete batches %d (%d)",
 		done.Load(), released.Load(), drained.Load(), s.victims.Load(), runner.victims.Load(),
 		s.begins.batches.Load(), s.begins.multi.Load(), s.completes.batches.Load(), s.completes.multi.Load())
+}
+
+// Reads and writes that end in the same batches: a read removes its record and
+// leaves its tenant's pin exactly as it was; a write beside it advances its own.
+func TestBatchedReadsAndWrites(t *testing.T) {
+	ctx := context.Background()
+	s := mustOpen(t, newStore(t), 0, nil)
+	const n = 300
+	type txn struct {
+		tenant string
+		tok    pin.Token
+	}
+	var reads, writes, mixed []txn
+	for range n {
+		for _, x := range []struct {
+			tenant string
+			list   *[]txn
+		}{{"readonly", &reads}, {"written", &writes}, {"both", &mixed}} {
+			_, tok, err := s.Begin(ctx, x.tenant, pin.Blue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			*x.list = append(*x.list, txn{x.tenant, tok})
+		}
+	}
+	// One write first, so that "readonly" and "both" have a pin to keep.
+	type state struct{ lsn, lastWrite int64 }
+	pinOf := func(tenant string) (p state) {
+		if err := s.pool.QueryRow(ctx, "SELECT lsn, last_write FROM walpin_store.pins WHERE tenant = $1", tenant).Scan(&p.lsn, &p.lastWrite); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if err := s.Complete(ctx, "both", mixed[0].tok, 777); err != nil {
+		t.Fatal(err)
+	}
+	before, beforeBoth := pinOf("readonly"), pinOf("both")
+	errs := make(chan error, 3*n)
+	for i := range n {
+		go func() { errs <- s.CompleteRead(ctx, "readonly", reads[i].tok) }()
+		go func() { errs <- s.Complete(ctx, "written", writes[i].tok, pin.LSN(1000+i)) }()
+		if i > 0 {
+			go func() { errs <- s.CompleteRead(ctx, "both", mixed[i].tok) }()
+		}
+	}
+	for range 3*n - 1 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s.completes.multi.Load() == 0 {
+		t.Fatal("no batch of several calls: the test did not exercise batching")
+	}
+	if got := pinOf("readonly"); got != before {
+		t.Fatalf("reads moved the pin: %+v, was %+v", got, before)
+	}
+	if got := pinOf("both"); got != beforeBoth {
+		t.Fatalf("reads moved a written tenant's pin: %+v, was %+v", got, beforeBoth)
+	}
+	if got := pinOf("written"); got.lsn != 1000+n-1 {
+		t.Fatalf("written: lsn %d, want %d", got.lsn, 1000+n-1)
+	}
+	var left int
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM walpin_store.txns").Scan(&left); err != nil || left != 0 {
+		t.Fatalf("%d records left, %v", left, err)
+	}
+	// A read token used twice, and one never issued.
+	if err := s.CompleteRead(ctx, "readonly", reads[0].tok); !errors.Is(err, pin.ErrUnknownToken) {
+		t.Fatalf("second use: %v", err)
+	}
 }

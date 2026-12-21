@@ -85,6 +85,7 @@ type Inventory struct {
 	ending sync.WaitGroup
 	// What has been logged already, see onceLog.
 	atLoginLog, sessionLog, retryLog, leftLog onceLog
+	lsn                                       *sharedLSN
 	giveUpLog                                 throttle
 	// states holds what is applied to each client session's transactions,
 	// by the name given to it at login. pending are those not yet registered.
@@ -162,6 +163,12 @@ func (i *Inventory) WriteMetrics(w io.Writer) {
 			fmt.Fprintf(w, "walpin_proxy_session_state_total{kind=%q} %d\n", kind.name, i.stats.sessionState[k].Load())
 		}
 	}
+	fmt.Fprintln(w, "# HELP walpin_proxy_position_reads_total Reads of a cluster's WAL position, made when transactions that wrote end. Several transactions share one read.")
+	fmt.Fprintln(w, "# TYPE walpin_proxy_position_reads_total counter")
+	fmt.Fprintf(w, "walpin_proxy_position_reads_total %d\n", i.lsn.reads.Load())
+	fmt.Fprintln(w, "# HELP walpin_proxy_position_calls_total Transactions that asked for a cluster's WAL position.")
+	fmt.Fprintln(w, "# TYPE walpin_proxy_position_calls_total counter")
+	fmt.Fprintf(w, "walpin_proxy_position_calls_total %d\n", i.lsn.callers.Load())
 	fmt.Fprintln(w, "# HELP walpin_proxy_pending_completions Ended transactions not yet recorded in the pin store; the proxy is retrying them.")
 	fmt.Fprintln(w, "# TYPE walpin_proxy_pending_completions gauge")
 	fmt.Fprintf(w, "walpin_proxy_pending_completions %d\n", i.retry.pending.Load())
@@ -192,6 +199,9 @@ func New(cfg Config) (*Inventory, error) {
 		cfg.RecordTimeout = 5 * time.Second
 	}
 	i := &Inventory{cfg: cfg, retry: newRetrier(), atLoginLog: onceLog{limit: 100}, retryLog: onceLog{limit: 1000}, leftLog: onceLog{limit: 1000}, pending: map[string]time.Time{}}
+	// Transactions that end together share one read of the cluster's position.
+	i.lsn = &sharedLSN{src: cfg.LSN, timeout: i.cfg.RecordTimeout}
+	i.cfg.LSN = i.lsn
 	i.SetTenants(cfg.Tenants)
 	return i, nil
 }

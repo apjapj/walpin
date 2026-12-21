@@ -102,7 +102,7 @@ type Store struct {
 	timeout time.Duration
 	slow    slowCalls
 	// flushers and batch group Complete calls; see batch.go.
-	completeFlushers, beginFlushers, poolSize int
+	completeFlushers, beginFlushers, poolSize, directCalls int
 	// maxSkew, wallClock and clock compare this host's clock with the server's; see clock.go.
 	maxSkew   time.Duration
 	wallClock bool
@@ -177,7 +177,7 @@ func Init(ctx context.Context, dsn string) error {
 // It refuses a server with synchronous_commit or fsync off: a pin that a crash
 // can forget is not a pin.
 func Open(ctx context.Context, dsn string, minHold time.Duration, now func() time.Time, opts ...Option) (*Store, error) {
-	s := &Store{holder: pin.NewHolderID(), minHold: minHold, now: now, timeout: DefaultTimeout, completeFlushers: DefaultCompleteFlushers, beginFlushers: DefaultBeginFlushers, poolSize: defaultPoolSize, maxSkew: DefaultMaxClockSkew, wallClock: now == nil, wall: time.Now}
+	s := &Store{holder: pin.NewHolderID(), minHold: minHold, now: now, timeout: DefaultTimeout, completeFlushers: DefaultCompleteFlushers, beginFlushers: DefaultBeginFlushers, directCalls: autoDirectCalls, poolSize: defaultPoolSize, maxSkew: DefaultMaxClockSkew, wallClock: now == nil, wall: time.Now}
 	for _, o := range opts {
 		o(s)
 	}
@@ -421,12 +421,15 @@ func (s *Store) Complete(ctx context.Context, tenant string, t pin.Token, lsn pi
 	if err != nil {
 		return err
 	}
-	return s.complete(ctx, tenant, t, v)
+	return s.complete(ctx, tenant, t, v, false)
 }
 
 // completeOne is Complete as one statement of its own.
 func (s *Store) completeOne(ctx context.Context, r *completeReq) error {
 	return s.statement(ctx, func(ctx context.Context, q *pgxpool.Conn) error {
+		if r.read {
+			return deleteTxn(ctx, q, s.holder, r.tenant, pin.Token(r.id))
+		}
 		var deleted bool
 		if err := q.QueryRow(ctx, complete, r.id, r.tenant, string(s.holder), r.lsn, r.now).Scan(&deleted); err != nil {
 			return err
@@ -451,9 +454,7 @@ SELECT EXISTS (SELECT 1 FROM d)`
 
 // CompleteRead implements pin.Store.
 func (s *Store) CompleteRead(ctx context.Context, tenant string, t pin.Token) error {
-	return s.statement(ctx, func(ctx context.Context, q *pgxpool.Conn) error {
-		return deleteTxn(ctx, q, s.holder, tenant, t)
-	})
+	return s.complete(ctx, tenant, t, 0, true)
 }
 
 func (s *Store) exec(ctx context.Context, query string, args ...any) (n int64, err error) {
