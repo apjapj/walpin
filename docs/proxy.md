@@ -253,12 +253,12 @@ Direct to the cluster the median was 0.6 to 1.4 ms and the p99 1.3 to 2.6 ms. Th
 the PostgreSQL store at 800 a second; a second round and PostgreSQL 19 did not repeat it, and I did not find the cause. A slower
 disk will raise these numbers; see the first paragraph. Details: loadlab `targets/walpin-latency`.
 
-**Caveat found afterwards (December 2026):** the workstation's disk, a consumer NVMe drive without power-loss protection, slows its flushes
-in episodes of tens of seconds even with no database running (a synced 8 kB write goes from about 0.33 ms to 0.5 to 1.3 ms on average, single
-writes to 25 ms). A repeat of the 800-a-second PostgreSQL-store write point on 0.41.1 and 0.42.0, six runs, stalled in four of them (p99 1.7 to 24 s,
-throughput down to about 300 a second) and in each of those the disk's flushes were slow while the store waited for the log flush; the two runs without
-slow flushes had a p99 of 4 to 5 ms. So the tail figures above, and the 0.7 s stall, are a property of that disk as much as of walpin.
-Re-measure on a disk with power-loss protection before quoting them. Details: loadlab `targets/walpin-stall`.
+**Caveat found afterwards (December 2026):** the 800-a-second write point with the PostgreSQL pin store can stall: throughput falls below the offered
+rate, a backlog builds and p99 reaches 5 to 46 s, while single begins, statements and commits stay in milliseconds. Six runs each on two hosts, 0.41.1 and 0.42.0,
+stalled in 4 of 6 on a workstation and in 5 of 6 on a second host with a steady disk, so it is neither the 0.42.0 move nor only a slow disk (the workstation's
+consumer NVMe also slows its flushes by itself, which adds to its tail figures). In the stalls the store's sessions wait on PostgreSQL's multixact SLRU locks, which
+coincides with `Begin` taking `FOR KEY SHARE` on shared pin and holder rows; the cause is not yet shown. The tail figures above and the 0.7 s stall should not be
+quoted until this is understood. Details: loadlab `targets/walpin-stall`.
 
 ### What applying client settings costs
 None in round trips. A transaction makes two messages to the cluster at its
