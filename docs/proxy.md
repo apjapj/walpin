@@ -253,12 +253,15 @@ Direct to the cluster the median was 0.6 to 1.4 ms and the p99 1.3 to 2.6 ms. Th
 the PostgreSQL store at 800 a second; a second round and PostgreSQL 19 did not repeat it, and I did not find the cause. A slower
 disk will raise these numbers; see the first paragraph. Details: loadlab `targets/walpin-latency`.
 
-**Caveat found afterwards (December 2026):** the 800-a-second write point with the PostgreSQL pin store can stall: throughput falls below the offered
-rate, a backlog builds and p99 reaches 5 to 46 s, while single begins, statements and commits stay in milliseconds. Six runs each on two hosts, 0.41.1 and 0.42.0,
-stalled in 4 of 6 on a workstation and in 5 of 6 on a second host with a steady disk, so it is neither the 0.42.0 move nor only a slow disk (the workstation's
-consumer NVMe also slows its flushes by itself, which adds to its tail figures). In the stalls the store's sessions wait on PostgreSQL's multixact SLRU locks, which
-coincides with `Begin` taking `FOR KEY SHARE` on shared pin and holder rows; the cause is not yet shown. The tail figures above and the 0.7 s stall should not be
-quoted until this is understood. Details: loadlab `targets/walpin-stall`.
+**Caveat found afterwards (December 2026): a hot tenant can stall the PostgreSQL pin store.** At 800 writes a second on one tenant the proxy
+sometimes stops keeping up (in 9 of 18 runs of 0.42.0 and 3 of 3 of 0.41.1 on a workstation with a steady disk): throughput falls to a few hundred a
+second, a backlog builds and p99 reaches 18 to 46 s, while single begins, statements and commits stay in milliseconds. The cause, reproduced with
+`pgbench` running the store's own Begin and Complete SQL and no walpin: `Complete` updates the tenant's pin row (`lsn`, `last_write`) in every
+transaction while every `Begin` and every `txns` insert takes a key-share lock on that row. Up to about 8 concurrent statements the row keeps up; from 16 on the
+updates queue behind each other and the store drops to 115 to 300 transactions a second at 800 offered. The same load held 800 a second at 128 concurrent
+clients when the update was left out or moved to a separate table. Tenants spread over the load (4 tenants) did not stall in the probe. The tail figures above
+and the 0.7 s stall come from this and, on one workstation, partly from the disk's own slowdowns, so do not quote them as the proxy's cost. Walpin is not yet changed;
+see `docs/next-steps.md`. Details: loadlab `targets/walpin-stall` and `targets/walpin-multixact`.
 
 ### What applying client settings costs
 None in round trips. A transaction makes two messages to the cluster at its
