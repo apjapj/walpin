@@ -283,6 +283,8 @@ func proxyCmd(args []string) int {
 	tlsCert := fs.String("tls-cert-file", "", "server certificate (PEM); with -tls-key-file, makes TLS mandatory")
 	tlsKey := fs.String("tls-key-file", "", "server private key (PEM)")
 	tlsClientCA := fs.String("tls-client-ca-file", "", "certificate authorities (PEM): every client must present a certificate signed by one of them, as well as logging in; needs -tls-cert-file")
+	tenantMax := fs.Int("tenant-max-conns", 0, "most transactions one tenant may have open at once; more wait. 0 is no limit")
+	tenantWait := fs.Duration("tenant-max-wait", 30*time.Second, "longest a transaction waits for its tenant's place under -tenant-max-conns before it fails")
 	reportState := fs.Bool("report-session-state", false, "count and log what clients leave on a connection between transactions (temporary tables, session advisory locks, LISTEN, SQL PREPARE, WITH HOLD cursors); one more query after every transaction")
 	metrics := fs.String("metrics-listen", "", "host:port to serve /metrics, /healthz and /readyz on; no authentication, so keep it private")
 	shutdownTimeout := fs.Duration("shutdown-timeout", 30*time.Second, "on SIGTERM, how long transactions in flight may finish before the proxy exits anyway")
@@ -399,7 +401,7 @@ func proxyCmd(args []string) int {
 		Preferred:          func(t string) pin.Cluster { return rmp.Preferred(*migration, t) },
 		Logf:               log.Printf,
 		Step:               starting.done,
-		ReportSessionState: *reportState,
+		ReportSessionState: *reportState, TenantMaxConns: *tenantMax, TenantMaxWait: *tenantWait,
 
 		AllowIgnoredSettings: *allowIgnored,
 		BeginWait:            *beginWait,

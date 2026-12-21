@@ -71,6 +71,12 @@ type Config struct {
 	// (temporary tables, session advisory locks, LISTEN, SQL PREPARE, WITH HOLD
 	// cursors), counts it and logs it once for each tenant and kind.
 	ReportSessionState bool
+	// TenantMaxConns is the most transactions one tenant may have open at
+	// once, each of which holds a cluster connection. Further ones wait, for
+	// up to TenantMaxWait (default 30s), and then fail. Zero is no limit: one
+	// tenant can then use every connection to a cluster.
+	TenantMaxConns int
+	TenantMaxWait  time.Duration
 }
 
 // Inventory implements server.Inventory: one logical database per tenant.
@@ -86,6 +92,7 @@ type Inventory struct {
 	// What has been logged already, see onceLog.
 	atLoginLog, sessionLog, retryLog, leftLog onceLog
 	lsn                                       *sharedLSN
+	caps                                      *tenantCaps
 	giveUpLog                                 throttle
 	// states holds what is applied to each client session's transactions,
 	// by the name given to it at login. pending are those not yet registered.
@@ -163,6 +170,14 @@ func (i *Inventory) WriteMetrics(w io.Writer) {
 			fmt.Fprintf(w, "walpin_proxy_session_state_total{kind=%q} %d\n", kind.name, i.stats.sessionState[k].Load())
 		}
 	}
+	if i.caps.max > 0 {
+		fmt.Fprintln(w, "# HELP walpin_proxy_tenant_limit_waits_total Transactions that waited because their tenant had -tenant-max-conns open already.")
+		fmt.Fprintln(w, "# TYPE walpin_proxy_tenant_limit_waits_total counter")
+		fmt.Fprintf(w, "walpin_proxy_tenant_limit_waits_total %d\n", i.caps.waits.Load())
+		fmt.Fprintln(w, "# HELP walpin_proxy_tenant_limit_timeouts_total Transactions that failed after waiting -tenant-max-wait for a place.")
+		fmt.Fprintln(w, "# TYPE walpin_proxy_tenant_limit_timeouts_total counter")
+		fmt.Fprintf(w, "walpin_proxy_tenant_limit_timeouts_total %d\n", i.caps.timeouts.Load())
+	}
 	fmt.Fprintln(w, "# HELP walpin_proxy_position_reads_total Reads of a cluster's WAL position, made when transactions that wrote end. Several transactions share one read.")
 	fmt.Fprintln(w, "# TYPE walpin_proxy_position_reads_total counter")
 	fmt.Fprintf(w, "walpin_proxy_position_reads_total %d\n", i.lsn.reads.Load())
@@ -199,6 +214,10 @@ func New(cfg Config) (*Inventory, error) {
 		cfg.RecordTimeout = 5 * time.Second
 	}
 	i := &Inventory{cfg: cfg, retry: newRetrier(), atLoginLog: onceLog{limit: 100}, retryLog: onceLog{limit: 1000}, leftLog: onceLog{limit: 1000}, pending: map[string]time.Time{}}
+	i.caps = &tenantCaps{max: cfg.TenantMaxConns, wait: cfg.TenantMaxWait}
+	if i.caps.wait <= 0 {
+		i.caps.wait = 30 * time.Second
+	}
 	// Transactions that end together share one read of the cluster's position.
 	i.lsn = &sharedLSN{src: cfg.LSN, timeout: i.cfg.RecordTimeout}
 	i.cfg.LSN = i.lsn
@@ -262,6 +281,25 @@ func (b *pinBackend) LoadShedder() session.LoadShedder { return b.inv.cfg.Blue.L
 // is retried for up to BeginWait first. A drain does not come here: the store's
 // Begin waits for it to end.
 func (b *pinBackend) Checkout(ctx context.Context, req session.LinkRequest) (session.AcquiredLink, error) {
+	free, err := b.inv.caps.take(ctx, b.tenant)
+	if err != nil {
+		b.inv.stats.beginErrors.Add(1)
+		if b.inv.giveUpLog.allow(time.Now()) {
+			b.inv.cfg.Logf("tenant %.64q: %v, the client's session ends (logged at most once a second)", b.tenant, err)
+		}
+		return session.AcquiredLink{}, rejectError(err)
+	}
+	ac, err := b.checkout(ctx, req)
+	if err != nil {
+		free()
+		return ac, err
+	}
+	// The place is free again when the cluster connection is returned.
+	ac.Link.(*pinLink).free = free
+	return ac, nil
+}
+
+func (b *pinBackend) checkout(ctx context.Context, req session.LinkRequest) (session.AcquiredLink, error) {
 	wait := b.inv.cfg.BeginWait
 	start := time.Now()
 	delay := 20 * time.Millisecond
@@ -429,6 +467,8 @@ type pinLink struct {
 	// transaction began, after the client's were applied.
 	state *state
 	start string
+	// free gives back the tenant's place under TenantMaxConns.
+	free func()
 }
 
 // walRecords reads how many WAL records this connection's backend has written.
@@ -597,6 +637,9 @@ func (l *pinLink) afterLeave() error {
 func (l *pinLink) finish(read, known bool) error {
 	err := l.Link.Release()
 	l.once.Do(func() {
+		if l.free != nil {
+			l.free()
+		}
 		kind := 1
 		switch {
 		case read:

@@ -6,8 +6,13 @@
   next batch, and a batch deletes its transactions' records and advances each tenant's pin once, in one transaction and one
   round trip, so the record and the pin still change together and `Release` and `FinishDrain` see no difference. Before, every
   transaction updated its tenant's pin row; with one tenant writing 800 a second, 16 or more of those updates queued behind each
-  other and the store stopped keeping up for good (0.42.0: 9 of 18 runs; 0.41.1: 3 of 3). A call that finds nobody else in the
-  store still runs as one statement of its own.
+  other and the store stopped keeping up for good (0.42.0: 9 of 18 runs; 0.41.1: 3 of 3). A call still runs as one
+  statement of its own when nothing is queued or being written as a batch and no other call for its tenant is doing so, so a
+  proxy whose tenants have one transaction at a time behaves as before. `CompleteRead` goes through the same batches and
+  leaves its pin alone.
+- Proxy: transactions that end together share one read of the cluster's WAL position instead of making one each. A
+  transaction only takes a read that started after it ended, so the position is still at or after its commit. Metrics
+  `walpin_proxy_position_reads_total` and `walpin_proxy_position_calls_total`.
 - PostgreSQL pin store: `Begin` calls are batched the same way: one statement makes the missing pins, reads them with key-share
   locks in tenant order and records every call's transaction. Drains, fenced holders and a pin that changes under the statement
   behave as before. A `Begin` whose caller gives up while it waits leaves no record.
@@ -32,6 +37,9 @@
   clusters hand out different numbers (both step by 2, blue odd, green even, starting above the highest number used plus
   `-gap`). Sequences that already cannot collide, step by something other than 1, cycle or have no room are listed and left
   alone. Tested on the dev clusters, with identity and serial columns.
+- `-tenant-max-conns` and `-tenant-max-wait` on the proxy: a limit on the transactions one tenant has open at once, so that
+  one tenant cannot hold every connection to a cluster. Transactions beyond it wait, then fail. Off by default. Tested on the
+  dev clusters (`TestTenantMaxConns`); not tested under load.
 - `-tls-client-ca-file` on the proxy: every client must present a certificate signed by one of the given authorities, and
   still logs in with its password. The name in the certificate is not compared with the user. Tested with pgx.
 - `-report-session-state` on the proxy: counts (`walpin_proxy_session_state_total{kind}`) and logs, once for each tenant and
@@ -50,7 +58,7 @@
 - Stall rig (loadlab `walpin-stall`, one tenant, 800 writes a second, PostgreSQL 18, one workstation): with `Complete` batched
   12 of 12 runs kept up, p50 4.95 to 5.55 ms, p99 7.7 to 8.4 ms. Runs with `Begin` batched too: see [docs/proxy.md](docs/proxy.md).
 - Benchmarks (`go test -bench`, a development machine, a sleep standing in for a synchronous standby): at 128 goroutines 1.7 to
-  2.4 times the throughput of 0.42.0 at a pool of 32, more at smaller pools; at 8 goroutines about 6 to 13 % less. Figures in
+  2.4 times the throughput of 0.42.0 at a pool of 32, more at smaller pools; at 8 goroutines the same, at 16 to 32 goroutines 13 to 18 % less. Figures in
   [docs/proxy.md](docs/proxy.md).
 - `go test -race` for the stores and commands with a PostgreSQL 19 test server: the conformance suite with batching on and off;
   concurrent batches; tokens used twice or never issued; a drain and a fenced holder inside a batch; a caller that gives up;

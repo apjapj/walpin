@@ -66,8 +66,10 @@ type Options struct {
 	// BeginWait is how long a transaction that cannot start is retried before
 	// the client's session ends. Zero fails at once.
 	BeginWait time.Duration
-	// ReportSessionState: see Config.
+	// ReportSessionState, TenantMaxConns, TenantMaxWait: see Config.
 	ReportSessionState bool
+	TenantMaxConns     int
+	TenantMaxWait      time.Duration
 	// Step, if set, is called as each part of starting ends, to time it.
 	Step func(name string)
 }
@@ -176,7 +178,7 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 	inv, err := New(Config{
 		Store: o.Store, Blue: rt[pin.Blue], Green: rt[pin.Green], Statuses: statuses,
 		LSN: o.LSN, Tenants: o.Tenants, Preferred: o.Preferred, Logf: o.Logf,
-		Holder: o.Store.Holder(), BeginWait: o.BeginWait, ReportSessionState: o.ReportSessionState,
+		Holder: o.Store.Holder(), BeginWait: o.BeginWait, ReportSessionState: o.ReportSessionState, TenantMaxConns: o.TenantMaxConns, TenantMaxWait: o.TenantMaxWait,
 		// A cluster can refuse a proxy that the store still accepts, for
 		// example when two stores disagree. It cannot recover by itself.
 		Refused: func(c pin.Cluster) {

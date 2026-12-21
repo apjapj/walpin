@@ -53,6 +53,7 @@ walpin proxy -store /var/lib/walpin/pins.db -tenants acme,globex \
 | `-auth-file` | `$WALPIN_AUTH_FILE` | Client logins, see below |
 | `-tls-cert-file`, `-tls-key-file` | none | Server certificate and key (PEM). Setting them makes TLS mandatory |
 | `-tls-client-ca-file` | none | Certificate authorities (PEM). Every client must present a certificate signed by one of them, and still logs in with its password. See [client certificates](#client-certificates) |
+| `-tenant-max-conns` | 0 (no limit) | Most transactions one tenant may have open at once; more wait for up to `-tenant-max-wait` (30s), then fail and the session ends. Without it one tenant can hold all `-max-conns` connections to a cluster. Metrics `walpin_proxy_tenant_limit_waits_total`, `walpin_proxy_tenant_limit_timeouts_total` |
 | `-report-session-state` | off | Count and log what clients leave on a connection between transactions. See [finding session state](#finding-session-state-before-a-move) |
 | `-lease-ttl` | 10s | How long a heartbeat keeps the proxy alive |
 | `-max-conns` | 20 | Most connections to each cluster, shared by all clients. Each cluster must allow this many, plus what else connects |
@@ -665,8 +666,24 @@ standby (a sleep inside the statement, so the connection and locks are held as d
 With a fast commit the pool of 32 is not the limit and batching changes nothing; with a slow commit batching gives 1.7 to 2.3 times the throughput at the same pool, and a
 pool of 8 now does about what 16 did. What is left is `Begin`: each one still holds a connection for its own commit, so at 10 ms the ceiling is about the pool size divided by
 the commit wait (3,200 a second at 32). 0.43.0 batches `Begin` as well (`-store-begin-flushers`, default 4). Same benchmark, 128 goroutines: at a 3 ms wait a pool of 8 gave 6,700 and a pool of 32 gave 5,100 to 6,500; at 10 ms
-a pool of 8 gave 2,500 and a pool of 32 gave 1,800 to 2,500 (runs differ that much on this machine). At 8 goroutines and a 3 ms wait the batched store did 900 to 975 against 1,040 for 0.42.0:
-a call that arrives while others are in the store waits for the next batch. These figures are one machine, one run each. A larger pool uses more of the server's `max_connections` (each proxy opens up to the pool size), so with many proxies set `pool_max_conns` in the connection string.
+a pool of 8 gave 2,500 and a pool of 32 gave 1,800 to 2,500 (runs differ that much on this machine). These figures are one machine, one run each.
+
+**Light load.** A call goes to the store directly, as one statement, when nothing is queued or being written as a batch and no
+other call for its tenant is doing so; only calls that pile up are batched. Reads end in the same batches, and transactions
+that end together share one read of the cluster's WAL position. The same benchmark over 16 tenants with a 3 ms wait and a
+pool of 32, transactions a second, 0.42.0's way against 0.43.0's:
+
+| Goroutines | One statement per call | 0.43.0 |
+|---|---|---|
+| 8 | 1,077 | 1,062 |
+| 16 | 2,090 | 1,820 |
+| 32 | 2,769 | 2,259 |
+| 128 | 3,049 | 6,518 |
+
+So batching costs nothing when each tenant has one transaction at a time, costs 13 to 18 % in the middle, where the
+unbatched store still has free connections and the batched one already queues, and more than doubles the throughput once
+the pool would be the limit. A proxy that sits in the middle range and never has one tenant write hard can turn batching
+off (`-store-complete-flushers 0 -store-begin-flushers 0`). A larger pool uses more of the server's `max_connections` (each proxy opens up to the pool size), so with many proxies set `pool_max_conns` in the connection string.
 
 Figures published here before 0.28.2 are withdrawn. The benchmark's table grew
 from run to run, and its query scanned all of it, which distorted the results.
