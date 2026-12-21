@@ -3,6 +3,8 @@
 package proxy_test
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -61,5 +63,87 @@ func TestTenantMaxConns(t *testing.T) {
 		if _, err := x.Exec(e.ctx, "COMMIT"); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// Under load the limit holds: 40 clients on one tenant with a limit of 4 never
+// have more than 4 transactions open, none fails, and afterwards exactly 4
+// places are free (none leaked, none given twice).
+func TestTenantMaxConnsUnderLoad(t *testing.T) {
+	e := setup(t)
+	const limit, clients = 4, 40
+	e.addr = e.startProxy(t, func(o *proxy.Options) {
+		o.TenantMaxConns = limit
+		o.TenantMaxWait = 20 * time.Second
+	})
+	var most, txns atomic.Int64
+	var wg sync.WaitGroup
+	errs := make(chan error, clients)
+	stop := time.Now().Add(8 * time.Second)
+	for range clients {
+		c := e.client(t, pgx.QueryExecModeSimpleProtocol)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for time.Now().Before(stop) {
+				var open int64
+				// Other sessions with a transaction of this test open, plus this one.
+				_, err := c.Exec(e.ctx, "BEGIN; SELECT pg_sleep(0.01) /*capload*/")
+				if err == nil {
+					err = c.QueryRow(e.ctx, "SELECT 1 + count(*) /*capload*/ FROM pg_stat_activity WHERE query LIKE '%capload%' AND state IN ('active', 'idle in transaction') AND pid <> pg_backend_pid()").Scan(&open)
+				}
+				if err == nil {
+					_, err = c.Exec(e.ctx, "COMMIT")
+				}
+				if err != nil {
+					errs <- err
+					return
+				}
+				txns.Add(1)
+				for {
+					m := most.Load()
+					if open <= m || most.CompareAndSwap(m, open) {
+						break
+					}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("a transaction failed: %v", err)
+	}
+	t.Logf("%d clients, limit %d: %d transactions, at most %d open at once", clients, limit, txns.Load(), most.Load())
+	if most.Load() > limit {
+		t.Fatalf("%d transactions were open at once, the limit is %d", most.Load(), limit)
+	}
+	if most.Load() < limit || txns.Load() < 200 {
+		t.Fatalf("the load did not reach the limit (%d open at most, %d transactions): the test proves nothing", most.Load(), txns.Load())
+	}
+	// Exactly limit places are free now.
+	var held []*pgx.Conn
+	for range limit {
+		c := e.client(t, pgx.QueryExecModeSimpleProtocol)
+		if _, err := c.Exec(e.ctx, "BEGIN; SELECT 1"); err != nil {
+			t.Fatalf("a place was lost under load: %v", err)
+		}
+		held = append(held, c)
+	}
+	extra := e.client(t, pgx.QueryExecModeSimpleProtocol)
+	done := make(chan error, 1)
+	go func() { _, err := extra.Exec(e.ctx, "SELECT 1"); done <- err }()
+	select {
+	case err := <-done:
+		t.Fatalf("one transaction more than the limit ran after the load: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	for _, c := range held {
+		if _, err := c.Exec(e.ctx, "COMMIT"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

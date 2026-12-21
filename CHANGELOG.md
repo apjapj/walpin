@@ -82,7 +82,10 @@
   tenant-exclusive batches: 100 kills, 0 stale reads in 145,977 reads, 68,641 batches of several `Complete` calls seen, every
   in-flight record cleared. See [docs/test-plan.md](docs/test-plan.md). `dev/test-all.sh` passed on that build too.
 - Not rerun on 0.43.0: the other loadlab rigs and the driver suite. Not tested: PostgreSQL 16 and 19 in T3.10; several
-  hosts following one shared ramp on the final build; `-tenant-max-conns` under load; what `-report-session-state` costs.
+  hosts following one shared ramp on the final build; `-report-session-state` through the proxy under load (its
+  statement alone takes 0.2 ms).
+- `-tenant-max-conns` under load (`TestTenantMaxConnsUnderLoad`): 40 clients on one tenant with a limit of 4 made 2,345
+  transactions in 8 s, never more than 4 open at once, none failed, and exactly 4 places were free afterwards.
 ### Upgrade
 - Check that the clocks of the proxy and runner hosts are within 2 s of the pin store server's before upgrading; a host
   further off now refuses to start. Otherwise nothing to do; the store's schema is unchanged. Proxies of 0.42.0 and 0.43.0 sharing a store during a rolling upgrade were not tested. To go back to one

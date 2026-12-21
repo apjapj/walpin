@@ -720,6 +720,9 @@ temporary tables, session advisory locks, `LISTEN`, SQL `PREPARE` and `WITH HOLD
 logs each kind once for each tenant and counts every occurrence in
 `walpin_proxy_session_state_total{kind}`.
 
+- Cost: the question goes in the message that cleans the connection, so no round trip is added. The statement alone took
+  0.2 ms of server time on PostgreSQL 19 (0.1 ms prepared; `pgbench`, one client, a development machine). Its cost through
+  the proxy under load is not measured; it is meant for a rehearsal, not to be left on.
 - It reports what is there, so it also sees what functions and triggers did, and it does not
   report state that ended with the transaction (`ON COMMIT DROP` tables, transaction-level
   advisory locks, `SET LOCAL`).
