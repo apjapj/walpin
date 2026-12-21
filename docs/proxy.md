@@ -253,6 +253,13 @@ Direct to the cluster the median was 0.6 to 1.4 ms and the p99 1.3 to 2.6 ms. Th
 the PostgreSQL store at 800 a second; a second round and PostgreSQL 19 did not repeat it, and I did not find the cause. A slower
 disk will raise these numbers; see the first paragraph. Details: loadlab `targets/walpin-latency`.
 
+**Caveat found afterwards (December 2026):** the workstation's disk, a consumer NVMe drive without power-loss protection, slows its flushes
+in episodes of tens of seconds even with no database running (a synced 8 kB write goes from about 0.33 ms to 0.5 to 1.3 ms on average, single
+writes to 25 ms). A repeat of the 800-a-second PostgreSQL-store write point on 0.41.1 and 0.42.0, six runs, stalled in four of them (p99 1.7 to 24 s,
+throughput down to about 300 a second) and in each of those the disk's flushes were slow while the store waited for the log flush; the two runs without
+slow flushes had a p99 of 4 to 5 ms. So the tail figures above, and the 0.7 s stall, are a property of that disk as much as of walpin.
+Re-measure on a disk with power-loss protection before quoting them. Details: loadlab `targets/walpin-stall`.
+
 ### What applying client settings costs
 None in round trips. A transaction makes two messages to the cluster at its
 start (the guard, which since 0.33.0 also sets the client's settings and reads
