@@ -593,6 +593,26 @@ waiting.
 where the plateau begins. With 4 tenants a pool of 64 was worse than 32. 0.31.0
 therefore makes 32 the default.
 
+**The pool since 0.43.0 (batched `Complete`).** A batch holds one connection for many transactions' ends, so the pool is held about half as long per
+transaction. Measured with a Go benchmark (`go test -bench ManyTenants`) on a development workstation against PostgreSQL 19, 16 tenants, 64 or 128
+goroutines doing Begin and Complete in a loop, with a wait of 3 or 10 ms added to every statement that writes `txns` to stand in for a synchronous
+standby (a sleep inside the statement, so the connection and locks are held as during a commit wait; it is not a real standby). Operations a second:
+
+| Commit wait | Pool | One statement per `Complete` (0.42.0) | Batched (0.43.0) |
+|---|---|---|---|
+| none | 8 | 5,350 | 8,030 |
+| none | 32 | 9,860 | 9,430 |
+| 3 ms | 8 | 1,060 | 1,820 |
+| 3 ms | 32 | 3,110 | 4,300 |
+| 10 ms | 8 | 350 | 650 |
+| 10 ms | 32 | 1,070 | 2,510 |
+| 10 ms | 64 | 1,480 | 3,130 |
+
+With a fast commit the pool of 32 is not the limit and batching changes nothing; with a slow commit batching gives 1.7 to 2.3 times the throughput at the same pool, and a
+pool of 8 now does about what 16 did. What is left is `Begin`: each one still holds a connection for its own commit, so at 10 ms the ceiling is about the pool size divided by
+the commit wait (3,200 a second at 32). The next step, if a store with a slow commit needs it, is to batch `Begin` too; that is not done, and these figures are one
+machine, one run each. A larger pool uses more of the server's `max_connections` (each proxy opens up to the pool size), so with many proxies set `pool_max_conns` in the connection string.
+
 Figures published here before 0.28.2 are withdrawn. The benchmark's table grew
 from run to run, and its query scanned all of it, which distorted the results.
 That includes the claim that 0.28.0 added more than 0.20.1.
