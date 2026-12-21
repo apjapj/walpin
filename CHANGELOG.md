@@ -7,6 +7,10 @@
   store's health. See [docs/operating.md](docs/operating.md).
 - The proxy and the runner log at start when a session or a replication slot already keeps the PostgreSQL pin store's
   vacuum from working, instead of after the first heartbeat.
+### Tested
+- A replication slot holding vacuum back by itself (by hand, PostgreSQL 19): a physical slot left behind by a stopped
+  standby with `hot_standby_feedback`, 1,600 transactions behind, was named with the advice to drop it or start its
+  reader, and the line went when the slot was dropped.
 
 ## 0.43.0 - 2026-12-21
 ### Changed
@@ -97,7 +101,7 @@
   verdicts as on 0.42.0, case by case; two proxy hosts following one shared ramp (`-ramp-store`) for 10 minutes with 200
   tenants: 0 stale in 117,670 reads, all tenants moved, no restart, one client connection cut during its TLS handshake.
 - Not rerun on 0.43.0: the driver suite. Not tested: `-report-session-state` through the proxy under load (its statement
-  alone takes 0.2 ms); a replication slot holding vacuum back by itself; a pause of the shared ramp during a real migration.
+  alone takes 0.2 ms); a pause of the shared ramp during a real migration.
 - `-tenant-max-conns` under load (`TestTenantMaxConnsUnderLoad`): 40 clients on one tenant with a limit of 4 made 2,345
   transactions in 8 s, never more than 4 open at once, none failed, and exactly 4 places were free afterwards.
 ### Upgrade
