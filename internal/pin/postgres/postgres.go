@@ -103,6 +103,11 @@ type Store struct {
 	slow    slowCalls
 	// flushers and batch group Complete calls; see batch.go.
 	completeFlushers, beginFlushers, poolSize int
+	// maxSkew, wallClock and clock compare this host's clock with the server's; see clock.go.
+	maxSkew   time.Duration
+	wallClock bool
+	wall      func() time.Time // this host's clock; tests move it
+	clock     clock
 	// victims counts the times the server rolled a call back to break a deadlock and it was run again.
 	victims   atomic.Int64
 	completes *queue[completeReq]
@@ -172,7 +177,7 @@ func Init(ctx context.Context, dsn string) error {
 // It refuses a server with synchronous_commit or fsync off: a pin that a crash
 // can forget is not a pin.
 func Open(ctx context.Context, dsn string, minHold time.Duration, now func() time.Time, opts ...Option) (*Store, error) {
-	s := &Store{holder: pin.NewHolderID(), minHold: minHold, now: now, timeout: DefaultTimeout, completeFlushers: DefaultCompleteFlushers, beginFlushers: DefaultBeginFlushers, poolSize: defaultPoolSize}
+	s := &Store{holder: pin.NewHolderID(), minHold: minHold, now: now, timeout: DefaultTimeout, completeFlushers: DefaultCompleteFlushers, beginFlushers: DefaultBeginFlushers, poolSize: defaultPoolSize, maxSkew: DefaultMaxClockSkew, wallClock: now == nil, wall: time.Now}
 	for _, o := range opts {
 		o(s)
 	}
@@ -202,6 +207,10 @@ func Open(ctx context.Context, dsn string, minHold time.Duration, now func() tim
 		s.now = time.Now
 	}
 	s.pool = pool
+	if err := s.checkClock(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
 	s.beat, err = connect(ctx, dsn, 1, func(c *pgxpool.Config) { c.MaxConns, c.MinConns = 1, 0 })
 	if err != nil {
 		pool.Close()
@@ -559,11 +568,16 @@ func (s *Store) Holder() pin.HolderID { return s.holder }
 func (s *Store) Heartbeat(ctx context.Context, ttl time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
-	tag, err := s.beat.Exec(ctx, "INSERT INTO walpin_store.holders AS h (id, until) VALUES ($1, $2)"+
-		" ON CONFLICT (id) DO UPDATE SET until = excluded.until WHERE NOT h.condemned",
-		string(s.holder), s.now().Add(ttl).UnixNano())
-	if err == nil && tag.RowsAffected() == 0 {
+	var server int64
+	t0 := s.wall()
+	err := s.beat.QueryRow(ctx, "INSERT INTO walpin_store.holders AS h (id, until) VALUES ($1, $2)"+
+		" ON CONFLICT (id) DO UPDATE SET until = excluded.until WHERE NOT h.condemned RETURNING "+serverClock,
+		string(s.holder), s.now().Add(ttl).UnixNano()).Scan(&server)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return pin.ErrFenced
+	}
+	if err == nil {
+		s.noteClock(t0, s.wall(), server)
 	}
 	return wrap(err)
 }

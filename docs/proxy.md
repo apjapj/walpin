@@ -37,6 +37,9 @@ walpin proxy -store /var/lib/walpin/pins.db -tenants acme,globex \
 | `-store` | `$WALPIN_STORE` | SQLite pin store file; run the runner on the same one |
 | `-store-dsn` | `$WALPIN_STORE_DSN` | [PostgreSQL pin store](pin-store.md), instead of `-store` |
 | `-store-timeout` | 5s | Longest one call to the PostgreSQL store may take |
+| `-store-pool` | 32 | Most connections to the PostgreSQL store; `pool_max_conns` in the connection string wins |
+| `-store-complete-flushers`, `-store-begin-flushers` | 2, 4 | Batches of end-of-transaction and start-of-transaction records in the PostgreSQL store at once; 0 writes each call on its own |
+| `-store-max-clock-skew` | 2s | How far this host's clock may be from the PostgreSQL store server's: beyond it the proxy (and the runner) refuses to start, and logs it once a minute if it happens later; 0 turns the check off. Metric `walpin_store_clock_skew_seconds` |
 | `-blue`, `-green` | `$WALPIN_BLUE`, `$WALPIN_GREEN` | Connection strings |
 | `-tenants` | `$WALPIN_TENANTS` | Names clients may connect to. Others are refused |
 | `-tenants-file` | `$WALPIN_TENANTS_FILE` | The same names from a file, instead of `-tenants`: one or more per line (comma-separated), `#` lines are comments. For long lists: an argument or environment variable is capped at 128 KiB on Linux. Reread on `SIGHUP`, see below |

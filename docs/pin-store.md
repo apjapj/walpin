@@ -75,6 +75,11 @@ a `.pgpass` file. Give exactly one of a file and a connection string.
 - Connect to the server directly or through a pooler, to a primary.
 - Times come from the proxies and the runner, so their clocks must be
   synchronised (NTP). Skew changes how long holds, drains and leases last.
+  Since 0.43.0 each proxy and runner compares its clock with the store server's: at start it refuses a difference
+  beyond `-store-max-clock-skew` (2s), and at every heartbeat it measures again, logs a larger difference once a minute
+  and shows it as `walpin_store_clock_skew_seconds`. It does not stop a running proxy for it. Two hosts that each
+  pass can still differ from each other by twice the limit. The check compares with the server it reaches, so after a
+  store failover it compares with the new server.
 - Transactions of one tenant that end together take turns on its pin row.
 
 **Availability.** If the store cannot be reached, no transaction starts: the

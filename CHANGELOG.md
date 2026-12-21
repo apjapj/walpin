@@ -14,6 +14,12 @@
 - New flags: `-store-complete-flushers` (default 2) and `-store-begin-flushers` (default 4), the batches in the store at once,
   0 for one statement per call as before; `-store-pool` (default 32, as before; `pool_max_conns` in the connection string wins).
   The SQLite store is unchanged.
+### Added
+- Clock check for the PostgreSQL pin store. The store keeps leases, drain deadlines and hold times as each host's own clock
+  reads them, and nothing checked that the hosts agree. A proxy or runner now refuses to start when its clock is more than
+  `-store-max-clock-skew` (default 2s, 0 turns it off) from the store server's, measures the difference again at every
+  heartbeat, logs a larger one once a minute and exports `walpin_store_clock_skew_seconds`. A running proxy is not stopped.
+- Metrics `walpin_store_batches_total` and `walpin_store_batched_calls_total` for the batches.
 ### Tested
 - Stall rig (loadlab `walpin-stall`, one tenant, 800 writes a second, PostgreSQL 18, one workstation): with `Complete` batched
   12 of 12 runs kept up, p50 4.95 to 5.55 ms, p99 7.7 to 8.4 ms. Runs with `Begin` batched too: see [docs/proxy.md](docs/proxy.md).
@@ -22,12 +28,13 @@
   [docs/proxy.md](docs/proxy.md).
 - `go test -race` for the stores and commands with a PostgreSQL 19 test server: the conformance suite with batching on and off;
   concurrent batches; tokens used twice or never issued; a drain and a fenced holder inside a batch; a caller that gives up;
-  closing with calls queued; and batches, `Release` and drains together (about 31,000 transactions a run, no call failed, no
+  closing with calls queued; the clock check with a shifted clock; and batches, `Release` and drains together (about 31,000 transactions a run, no call failed, no
   deadlock). The loadlab `walpin-release-safety` rig (a model of the SQL) found no unsafe release with a batched `Complete`.
 - Not rerun on 0.43.0: the other loadlab rigs, the replication, proxy, chaos and driver suites. Not tested: a real synchronous
   standby, PostgreSQL 16 and 19 in the stall rig, a proxy killed in the middle of a batch.
 ### Upgrade
-- Nothing to do; the store's schema is unchanged. Proxies of 0.42.0 and 0.43.0 sharing a store during a rolling upgrade were not tested. To go back to one
+- Check that the clocks of the proxy and runner hosts are within 2 s of the pin store server's before upgrading; a host
+  further off now refuses to start. Otherwise nothing to do; the store's schema is unchanged. Proxies of 0.42.0 and 0.43.0 sharing a store during a rolling upgrade were not tested. To go back to one
   statement per call, pass `-store-complete-flushers 0 -store-begin-flushers 0`.
 
 ## 0.42.0 - 2026-12-19
