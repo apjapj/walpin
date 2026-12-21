@@ -502,7 +502,7 @@ func BenchmarkManyTenants(b *testing.B) {
 	}
 	for _, pool := range []int{8, 32} {
 		// Flushers for Complete and Begin, and calls that may go directly.
-		for _, fl := range [][3]int{{0, 0, 0}, {2, 4, 0}, {2, 4, 1}, {2, 4, autoDirectCalls}} {
+		for _, fl := range [][3]int{{0, 0, 0}, {2, 4, autoDirectCalls}, {DefaultCompleteFlushers, DefaultBeginFlushers, 0}, {DefaultCompleteFlushers, DefaultBeginFlushers, autoDirectCalls}} {
 			b.Run(fmt.Sprintf("pool=%d/complete=%d,begin=%d,direct=%d", pool, fl[0], fl[1], fl[2]), func(b *testing.B) {
 				ctx := context.Background()
 				base := newStore(b)

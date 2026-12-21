@@ -16,7 +16,8 @@
 - PostgreSQL pin store: `Begin` calls are batched the same way: one statement makes the missing pins, reads them with key-share
   locks in tenant order and records every call's transaction. Drains, fenced holders and a pin that changes under the statement
   behave as before. A `Begin` whose caller gives up while it waits leaves no record.
-- New flags: `-store-complete-flushers` (default 2) and `-store-begin-flushers` (default 4), the batches in the store at once,
+- New flags: `-store-complete-flushers` (default 4) and `-store-begin-flushers` (default 8), the batches in the store at once
+  (at most a quarter and half of the pool; batches of `Complete` never share a tenant),
   0 for one statement per call as before; `-store-pool` (default 32, as before; `pool_max_conns` in the connection string wins).
   The SQLite store is unchanged.
 ### Added
@@ -64,8 +65,8 @@
 - Stall rig (loadlab `walpin-stall`, one tenant, 800 writes a second, PostgreSQL 18, one workstation): with `Complete` batched
   12 of 12 runs kept up, p50 4.95 to 5.55 ms, p99 7.7 to 8.4 ms; with `Begin` batched too another 12 of 12, p50 5.11 to 5.65 ms, p99 8.05 to 8.45 ms. Both sets are from
   builds before the direct path, the batched reads and the shared position read were added.
-- Benchmarks (`go test -bench`, a development machine, a sleep standing in for a synchronous standby): at 128 goroutines 1.7 to
-  2.4 times the throughput of 0.42.0 at a pool of 32, more at smaller pools; at 8 goroutines the same, at 16 to 32 goroutines 13 to 18 % less. Figures in
+- Benchmarks (`go test -bench`, a development machine, a sleep standing in for a synchronous standby): at 128 goroutines 2.7
+  times the throughput of 0.42.0 at a pool of 32, more at smaller pools; at 8 and 16 goroutines the same within 2 %, at 32 goroutines 20 % more (one run each). Figures in
   [docs/proxy.md](docs/proxy.md).
 - `go test -race` for the stores and commands with a PostgreSQL 19 test server: the conformance suite with batching on and off;
   concurrent batches; tokens used twice or never issued; a drain and a fenced holder inside a batch; a caller that gives up;

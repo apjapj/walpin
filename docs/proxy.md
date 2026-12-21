@@ -38,7 +38,7 @@ walpin proxy -store /var/lib/walpin/pins.db -tenants acme,globex \
 | `-store-dsn` | `$WALPIN_STORE_DSN` | [PostgreSQL pin store](pin-store.md), instead of `-store` |
 | `-store-timeout` | 5s | Longest one call to the PostgreSQL store may take |
 | `-store-pool` | 32 | Most connections to the PostgreSQL store; `pool_max_conns` in the connection string wins |
-| `-store-complete-flushers`, `-store-begin-flushers` | 2, 4 | Batches of end-of-transaction and start-of-transaction records in the PostgreSQL store at once; 0 writes each call on its own |
+| `-store-complete-flushers`, `-store-begin-flushers` | 4, 8 | Batches of end-of-transaction and start-of-transaction records in the PostgreSQL store at once, at most a quarter and half of the pool; 0 writes each call on its own |
 | `-store-max-clock-skew` | 2s | How far this host's clock may be from the PostgreSQL store server's: beyond it the proxy (and the runner) refuses to start, and logs it once a minute if it happens later; 0 turns the check off. Metric `walpin_store_clock_skew_seconds` |
 | `-blue`, `-green` | `$WALPIN_BLUE`, `$WALPIN_GREEN` | Connection strings |
 | `-tenants` | `$WALPIN_TENANTS` | Names clients may connect to. Others are refused |
@@ -668,22 +668,26 @@ pool of 8 now does about what 16 did. What is left is `Begin`: each one still ho
 the commit wait (3,200 a second at 32). 0.43.0 batches `Begin` as well (`-store-begin-flushers`, default 4). Same benchmark, 128 goroutines: at a 3 ms wait a pool of 8 gave 6,700 and a pool of 32 gave 5,100 to 6,500; at 10 ms
 a pool of 8 gave 2,500 and a pool of 32 gave 1,800 to 2,500 (runs differ that much on this machine). These figures are one machine, one run each.
 
-**Light load.** A call goes to the store directly, as one statement, when nothing is queued or being written as a batch and no
-other call for its tenant is doing so; only calls that pile up are batched. Reads end in the same batches, and transactions
+**Light load.** A call goes to the store directly, as one statement, when nobody is working on its tenant: batches of
+`Complete` calls never share a tenant with each other or with a direct call, so batches for different tenants run side by
+side and one pin row is never updated by two statements at once. A `Begin` goes directly whenever no other direct `Begin` of
+its tenant is running. Only calls that pile up are batched. Reads end in the same batches, and transactions
 that end together share one read of the cluster's WAL position. The same benchmark over 16 tenants with a 3 ms wait and a
 pool of 32, transactions a second, 0.42.0's way against 0.43.0's:
 
 | Goroutines | One statement per call | 0.43.0 |
 |---|---|---|
-| 8 | 1,077 | 1,062 |
-| 16 | 2,090 | 1,820 |
-| 32 | 2,769 | 2,259 |
-| 128 | 3,049 | 6,518 |
+| 8 | 1,061 | 1,056 |
+| 16 | 2,080 | 2,046 |
+| 32 | 2,724 | 3,256 |
+| 128 | 2,946 | 8,010 |
 
-So batching costs nothing when each tenant has one transaction at a time, costs 13 to 18 % in the middle, where the
-unbatched store still has free connections and the batched one already queues, and more than doubles the throughput once
-the pool would be the limit. A proxy that sits in the middle range and never has one tenant write hard can turn batching
-off (`-store-complete-flushers 0 -store-begin-flushers 0`). A larger pool uses more of the server's `max_connections` (each proxy opens up to the pool size), so with many proxies set `pool_max_conns` in the connection string.
+So batching costs nothing measurable up to one transaction per tenant (2 % less at 16, inside what runs differ by), and is
+ahead from there: 20 % more at 32 and 2.7 times at 128. One run each, on a development machine; an earlier build of 0.43.0,
+whose batches could share tenants and whose `Begin` waited while any batch was running, was 13 to 18 % behind at 16 and 32.
+With a pool of 8 the same benchmark gave 905 against 1,053 at 8 goroutines (one direct call at a time is all that pool
+leaves), 1,640 against 1,062 at 16 and 7,781 against 1,047 at 128: with a small pool and light load, batching off
+(`-store-complete-flushers 0 -store-begin-flushers 0`) is still a little faster. A larger pool uses more of the server's `max_connections` (each proxy opens up to the pool size), so with many proxies set `pool_max_conns` in the connection string.
 
 Figures published here before 0.28.2 are withdrawn. The benchmark's table grew
 from run to run, and its query scanned all of it, which distorted the results.
