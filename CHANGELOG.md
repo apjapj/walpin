@@ -64,7 +64,10 @@
 ### Tested
 - Stall rig (loadlab `walpin-stall`, one tenant, 800 writes a second, PostgreSQL 18, one workstation): with `Complete` batched
   12 of 12 runs kept up, p50 4.95 to 5.55 ms, p99 7.7 to 8.4 ms; with `Begin` batched too another 12 of 12, p50 5.11 to 5.65 ms, p99 8.05 to 8.45 ms. Both sets are from
-  builds before the direct path, the batched reads and the shared position read were added.
+  builds before the direct path, the batched reads and the shared position read were added. The build with those then passed
+  the rig as a gate 18 of 18 times: PostgreSQL 18 (6 runs, p99 8.0 to 8.5 ms), 16 (3, p99 12.0 to 14.2), 19 (3, p99 8.1 to 8.6), the
+  SQLite store (3, p99 10.4 to 10.8) and a store with a real synchronous standby (3, p50 7.5 ms, p99 25 to 47 ms, slowest 78 ms;
+  the tail is a few slow Begins about every 10 s, cause not found yet). Not yet rerun after batches became exclusive by tenant.
 - Benchmarks (`go test -bench`, a development machine, a sleep standing in for a synchronous standby): at 128 goroutines 2.7
   times the throughput of 0.42.0 at a pool of 32, more at smaller pools; at 8 and 16 goroutines the same within 2 %, at 32 goroutines 20 % more (one run each). Figures in
   [docs/proxy.md](docs/proxy.md).
