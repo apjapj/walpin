@@ -43,6 +43,12 @@ type item struct {
 // columns is not drift, since replication matches columns by name. Sequence
 // positions and ranges are left out on purpose: they are meant to differ.
 // NOT NULL constraints are covered by the column's nullability.
+//
+// Views, functions (by a digest of the body), triggers, extensions (by version),
+// row-level security and its policies are compared too. A view's text is the
+// server's own rendering, so two major versions can print the same view
+// differently; such a difference is reported and is for a person to judge.
+// Objects that belong to an extension are left to the extension's version.
 const snapshotSQL = `
 SELECT 'table', n.nspname || '.' || c.relname, '',
        CASE c.relkind WHEN 'p' THEN 'partitioned table' ELSE 'table' END
@@ -79,7 +85,43 @@ UNION ALL
 SELECT 'enum', n.nspname || '.' || t.typname, '',
        coalesce((SELECT string_agg(e.enumlabel, ', ' ORDER BY e.enumsortorder) FROM pg_enum e WHERE e.enumtypid = t.oid), '(none)')
 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
-WHERE t.typtype = 'e' AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'walpin')`
+WHERE t.typtype = 'e' AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'walpin')
+UNION ALL
+SELECT CASE c.relkind WHEN 'm' THEN 'materialized view' ELSE 'view' END, n.nspname || '.' || c.relname, '',
+       regexp_replace(pg_get_viewdef(c.oid, true), '\s+', ' ', 'g')
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('v', 'm') AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'walpin')
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+UNION ALL
+SELECT CASE p.prokind WHEN 'p' THEN 'procedure' WHEN 'a' THEN 'aggregate' ELSE 'function' END,
+       n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')', '',
+       'returns ' || pg_get_function_result(p.oid) || ', ' || l.lanname
+       || CASE p.provolatile WHEN 'i' THEN ', immutable' WHEN 's' THEN ', stable' ELSE '' END
+       || CASE WHEN p.prosecdef THEN ', security definer' ELSE '' END
+       || ', body ' || left(md5(coalesce(p.prosrc, '') || coalesce(pg_get_function_sqlbody(p.oid), '')), 12)
+FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_language l ON l.oid = p.prolang
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'walpin')
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+UNION ALL
+SELECT 'trigger', n.nspname || '.' || t.relname || '.' || g.tgname, n.nspname || '.' || t.relname,
+       pg_get_triggerdef(g.oid) || CASE g.tgenabled WHEN 'O' THEN '' WHEN 'D' THEN ' (disabled)' WHEN 'R' THEN ' (replica only)' ELSE ' (always)' END
+FROM pg_trigger g JOIN pg_class t ON t.oid = g.tgrelid JOIN pg_namespace n ON n.oid = t.relnamespace
+WHERE NOT g.tgisinternal AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'walpin')
+UNION ALL
+SELECT 'extension', e.extname, '', 'version ' || e.extversion
+FROM pg_extension e WHERE e.extname <> 'plpgsql'
+UNION ALL
+SELECT 'policy', n.nspname || '.' || t.relname || '.' || pl.polname, n.nspname || '.' || t.relname,
+       CASE pl.polcmd WHEN 'r' THEN 'select' WHEN 'a' THEN 'insert' WHEN 'w' THEN 'update' WHEN 'd' THEN 'delete' ELSE 'all' END
+       || CASE WHEN pl.polpermissive THEN '' ELSE ' restrictive' END
+       || ' using (' || coalesce(pg_get_expr(pl.polqual, pl.polrelid), '') || ') check (' || coalesce(pg_get_expr(pl.polwithcheck, pl.polrelid), '') || ')'
+FROM pg_policy pl JOIN pg_class t ON t.oid = pl.polrelid JOIN pg_namespace n ON n.oid = t.relnamespace
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'walpin')
+UNION ALL
+SELECT 'row security', n.nspname || '.' || c.relname, n.nspname || '.' || c.relname,
+       CASE WHEN c.relforcerowsecurity THEN 'forced' ELSE 'on' END
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relrowsecurity AND c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'walpin')`
 
 func snapshot(ctx context.Context, q Querier) (map[string]item, error) {
 	rows, err := q.Query(ctx, snapshotSQL)

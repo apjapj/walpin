@@ -24,6 +24,9 @@
   be changed (except with `-force`) and the runner starts no drain; the runner can pause it by itself with
   `-pause-after-errors` and `-pause-lag-bytes`. Metrics `walpin_ramp_version`, `walpin_ramp_paused`, `walpin_ramp_read_failing`.
   See [docs/proxy.md](docs/proxy.md#one-ramp-for-every-proxy--ramp-store). Not tested on several hosts under load.
+- `walpin drift` also compares views and materialized views, functions and procedures (arguments, result, language and a
+  digest of the body), triggers and whether they are enabled, extensions by version, and row-level security with its
+  policies. Objects that belong to an extension are left to the extension's version. Tested on the dev clusters.
 - Metrics `walpin_store_batches_total` and `walpin_store_batched_calls_total` for the batches.
 ### Tested
 - Stall rig (loadlab `walpin-stall`, one tenant, 800 writes a second, PostgreSQL 18, one workstation): with `Complete` batched

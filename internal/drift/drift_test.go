@@ -84,6 +84,19 @@ func TestDrift(t *testing.T) {
 		ALTER SEQUENCE ticket_no INCREMENT 5;
 		DROP TABLE notes;
 		CREATE TABLE extra (id int)`)
+	both := `CREATE VIEW grown AS SELECT id, name FROM people WHERE age >= 18;
+		CREATE FUNCTION greet(who text) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT 'hello ' || who $$;
+		CREATE FUNCTION stamp() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+		CREATE TRIGGER people_stamp BEFORE INSERT ON people FOR EACH ROW EXECUTE FUNCTION stamp();
+		ALTER TABLE people ENABLE ROW LEVEL SECURITY;
+		CREATE POLICY own ON people USING (id > 0)`
+	exec(t, b, both)
+	exec(t, g, both)
+	exec(t, g, `CREATE OR REPLACE VIEW grown AS SELECT id, name FROM people WHERE age >= 21;
+		CREATE OR REPLACE FUNCTION greet(who text) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT 'hi ' || who $$;
+		ALTER TABLE people DISABLE TRIGGER people_stamp;
+		DROP POLICY own ON people;
+		CREATE EXTENSION pg_trgm`)
 	diffs, err = drift.Compare(ctx, b, g)
 	if err != nil {
 		t.Fatal(err)
@@ -103,6 +116,11 @@ func TestDrift(t *testing.T) {
 		"sequence public.ticket_no: blue bigint increment 1; green bigint increment 5",
 		"table public.notes: only on blue",
 		"table public.extra: only on green",
+		"view public.grown: blue",
+		"function public.greet(who text): blue returns text, sql, immutable, body",
+		"(disabled)",
+		"policy public.people.own: only on blue",
+		"extension pg_trgm: only on green",
 	} {
 		if !strings.Contains(text, w) {
 			t.Errorf("missing %q in:\n%s", w, text)
