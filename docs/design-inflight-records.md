@@ -73,6 +73,38 @@ at 14,600 a second for the whole run, against a fall from 14,300 to about 12,500
 test host. So E needs a different way to keep `Release` and `Begin` apart than a row lock on the pin, and that interlock is
 the part of the store where a mistake is an unsafe release. That is a larger design than E was meant to be.
 
+## Third series: option E without the row lock on the pin
+
+The test host again, 10 minutes, one run each. A `Begin` takes no lock on its pin row (no foreign key, no `FOR KEY SHARE`).
+This is a model without the interlock, to see what the lock costs, not a design.
+
+| Run | Transactions a second | Two-minute averages |
+|---|---|---|
+| E, no pin lock | 25,633 | 25,359 to 25,738 |
+| E, no pin lock, data in memory | 36,065 | 34,498 to 38,617 |
+| E, no pin lock, snapshot held | 25,299 | 25,187 to 25,376 |
+
+Level for the whole run, a third faster than E with the lock at its best, and **a held snapshot costs nothing**: 25,299 a
+second against 657 to 979 for every model that updates or locks the pin row per transaction. So the limit at high rates and
+under a held snapshot is everything a transaction does to its pin row, the update and the share lock both.
+
+**Option F: E with another interlock.** What the row lock does is keep `Release` from deleting a pin while a `Begin` for
+that tenant is under way (`Release` takes `FOR UPDATE SKIP LOCKED`, which a key-share lock blocks). The same can be had
+without touching the row: `Begin` takes a shared advisory lock on the tenant for its transaction, and `Release` tries the
+exclusive one and skips the tenant if it does not get it. Advisory locks live in the server's lock table: nothing is written
+to the row, nothing is kept in a multixact, nothing is left for vacuum. Two tenants whose names hash alike only make
+`Release` skip one of them for a round. Open points before it could be built:
+
+- `Begin` must take the lock before it reads the pin, in a statement of its own or with a recheck, or it reads a pin that a
+  `Release` deleted in between.
+- A batch of `Begin` calls takes one lock per tenant in it; the lock table has room for `max_locks_per_transaction` times
+  `max_connections` in all, so a batch has to be bounded by tenants, or the store's settings checked.
+- Drains (`FinishDrain`) and the reaper use the pin row lock too and need the same treatment.
+- The release-safety model must pass against it, and the rolling upgrade is the two-step one below, with one more
+  rule: a store with proxies of both kinds must take both locks until the last old one is gone.
+
+Its cost model (E with the advisory lock, with and without a held snapshot) is queued on the test host.
+
 ## Options
 
 | | What changes | Gain | Cost |
@@ -89,7 +121,9 @@ the part of the store where a mistake is an unsafe release. That is a larger des
    hazard today whatever is decided below.
 2. **Do not build D by itself.** It costs a schema change and an upgrade in two steps for a gain that is only visible far
    above the rates walpin runs at, and it leaves the larger problem.
-3. **E is not decided, and not ready** (second series above): first find what slows its model down as it runs, and whether
+3. **F is the candidate now** (third series): E with an advisory lock per tenant in place of the row lock. Not to be built
+   before its cost model is in, the open points above are answered and the release-safety model passes against it.
+   **E as first modelled is not ready** (second series above): first find what slows its model down as it runs, and whether
    that can be removed. Only then the other two results. The original list: **decide on E from three results, none of which exist yet:** the queued churn runs of 0.43.0's batches and of E's SQL,
    each with and without a held snapshot; the `walpin-release-safety` model run against E's SQL, which must show no unsafe
    release (the naive design it was written to catch failed in more than half of its releases); and a run with `Release`
