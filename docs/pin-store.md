@@ -81,7 +81,7 @@ a `.pgpass` file. Give exactly one of a file and a connection string.
   pass can still differ from each other by twice the limit. The check compares with the server it reaches, so after a
   store failover it compares with the new server.
 - **Keep long transactions off the store server.** A dump, a report or a session left open in a transaction holds a
-  snapshot, and while it does vacuum cannot remove the dead versions of the pin rows: the store gets slower for as long as it
+  snapshot (so does an unread replication slot, or a long query on the store's standby with `hot_standby_feedback`), and while it does vacuum cannot remove the dead versions of the pin rows: the store gets slower for as long as it
   lasts. Each proxy looks for this every 10 seconds, logs it once a minute when a snapshot is older than a minute and shows
   `walpin_store_oldest_snapshot_seconds` and `walpin_store_pins_dead_rows`; `walpin check` prints it; the alert is
   [WalpinStoreSnapshotHeld](runbook-alerts.md#walpinstoresnapshotheld). To see other users' sessions the store's role needs

@@ -22,6 +22,35 @@ func TestHealthProblem(t *testing.T) {
 	}
 }
 
+func TestXminWatch(t *testing.T) {
+	var w xminWatch
+	t0 := time.Unix(1000, 0)
+	if d := w.held("700", 5000, t0); d != 0 {
+		t.Fatal(d)
+	}
+	if d := w.held("700", 90000, t0.Add(2*time.Minute)); d != 2*time.Minute {
+		t.Fatalf("the same id for two minutes: %v", d)
+	}
+	if d := w.held("800", 5000, t0.Add(3*time.Minute)); d != 0 {
+		t.Fatalf("it moved on: %v", d)
+	}
+	// A standby that keeps up is a few transactions behind: nothing is held.
+	if d := w.held("900", 10, t0.Add(4*time.Minute)); d != 0 {
+		t.Fatal(d)
+	}
+	if d := w.held("900", 10, t0.Add(9*time.Minute)); d != 0 {
+		t.Fatalf("an idle store, same id, not behind: %v", d)
+	}
+	h := Health{XminFor: 5 * time.Minute, XminBy: "standby pins-b (hot_standby_feedback)", XminBehind: 400000}
+	if p := h.Problem(); !strings.Contains(p, "standby pins-b (hot_standby_feedback) on the pin store server has held a snapshot for 5m0s") {
+		t.Fatal(p)
+	}
+	h = Health{XminBy: "replication slot old (inactive)", XminBehind: 50000}
+	if p := h.Problem(); !strings.Contains(p, "replication slot old (inactive) on the pin store server holds vacuum back by 50000 transactions") {
+		t.Fatal(p)
+	}
+}
+
 // A session that holds a snapshot on the store server is seen, with its age
 // and its name, by the query, the heartbeat and the metrics; when it ends the
 // figure goes back.

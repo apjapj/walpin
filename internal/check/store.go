@@ -129,6 +129,8 @@ func JudgeStore(i StoreInfo) []Result {
 		c.add(Warn, "cannot see whether a snapshot is held open on the store server: %v", i.HealthErr)
 	case i.Health.Problem() != "":
 		c.add(Warn, "%s", i.Health.Problem())
+	case i.Health.XminBehind > xminNote:
+		c.add(OK, "%s holds vacuum back by %d transactions on the store server (normal if it moves on; a running proxy times it: walpin_store_oldest_snapshot_seconds); %d dead rows for %d pins", i.Health.XminBy, i.Health.XminBehind, i.Health.PinsDead, i.Health.PinsLive)
 	case age > 0:
 		c.add(OK, "the oldest snapshot on the store server is %v old (%s); %d dead rows for %d pins", age.Round(time.Second), who, i.Health.PinsDead, i.Health.PinsLive)
 	default:
@@ -136,6 +138,9 @@ func JudgeStore(i StoreInfo) []Result {
 	}
 	return c.out
 }
+
+// xminNote is how far behind a slot or standby must be for check to mention it.
+const xminNote = 1000
 
 // SQLiteStore reports on a SQLite pin store, which has no epoch or standby.
 func SQLiteStore(path string) []Result {

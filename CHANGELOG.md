@@ -40,7 +40,7 @@
   `-gap`). Sequences that already cannot collide, step by something other than 1, cycle or have no room are listed and left
   alone. Tested on the dev clusters, with identity and serial columns.
 - A held snapshot on the pin store server is now visible. While another session holds one (a dump, a session idle in a
-  transaction, a prepared transaction), vacuum cannot clean the pin table and the store slows down. Each proxy reads it every
+  transaction, a prepared transaction, a replication slot, a standby's query with `hot_standby_feedback`), vacuum cannot clean the pin table and the store slows down. Each proxy reads it every
   10 s: metrics `walpin_store_oldest_snapshot_seconds` and `walpin_store_pins_dead_rows`, a log line once a minute that names
   the session, a line in `walpin check`, and the alert `WalpinStoreSnapshotHeld`. Needs `pg_monitor` to see other users.
 - `-tenant-max-conns` and `-tenant-max-wait` on the proxy: a limit on the transactions one tenant has open at once, so that
