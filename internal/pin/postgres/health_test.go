@@ -3,6 +3,7 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -101,4 +102,65 @@ func TestHealthSeesAHeldSnapshot(t *testing.T) {
 	if _, err := holder.Exec(ctx, "COMMIT"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// With a real standby that reports its queries (hot_standby_feedback), a long
+// query there shows up on the store's primary as a held horizon, with the
+// standby's name. Needs WALPIN_TEST_STANDBY_DSN: a streaming standby of the
+// test server with hot_standby_feedback on.
+func TestHealthSeesAStandbysQuery(t *testing.T) {
+	sb := os.Getenv("WALPIN_TEST_STANDBY_DSN")
+	if sb == "" {
+		t.Skip("WALPIN_TEST_STANDBY_DSN not set")
+	}
+	ctx := context.Background()
+	s := mustOpen(t, newStore(t), 0, nil)
+	q, err := pgx.Connect(ctx, sb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close(ctx)
+	if _, err := q.Exec(ctx, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM pg_class"); err != nil {
+		t.Fatal(err)
+	}
+	// The primary moves on by 1,500 transactions while the standby's query holds its snapshot.
+	for range 1500 {
+		if _, err := s.pool.Exec(ctx, "SELECT pg_current_xact_id()"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var h Health
+	for range 20 {
+		time.Sleep(500 * time.Millisecond) // the standby reports every wal_receiver_status_interval
+		if h, err = ScanHealth(s.pool.QueryRow(ctx, HealthSQL).Scan); err != nil {
+			t.Fatal(err)
+		}
+		if h.XminBehind > xminSlack {
+			break
+		}
+	}
+	t.Logf("held: %q, %d transactions behind, id %s", h.XminBy, h.XminBehind, h.Xmin)
+	if h.XminBehind <= xminSlack || !strings.Contains(h.XminBy, "standby") || !strings.Contains(h.XminBy, "hot_standby_feedback") {
+		t.Fatalf("the standby's query is not seen: %+v", h)
+	}
+	// A running process times it: the same id two minutes later is a problem that names the standby.
+	now := time.Now()
+	s.health.xmin.held(h.Xmin, h.XminBehind, now)
+	h.XminFor = s.health.xmin.held(h.Xmin, h.XminBehind+5000, now.Add(2*time.Minute))
+	if p := h.Problem(); !strings.Contains(p, "hot_standby_feedback") || !strings.Contains(p, "2m0s") {
+		t.Fatalf("problem: %q", p)
+	}
+	if _, err := q.Exec(ctx, "COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		time.Sleep(500 * time.Millisecond)
+		if h, err = ScanHealth(s.pool.QueryRow(ctx, HealthSQL).Scan); err != nil {
+			t.Fatal(err)
+		}
+		if h.XminBehind <= xminSlack {
+			return
+		}
+	}
+	t.Fatalf("the query ended and the horizon is still held: %+v", h)
 }
