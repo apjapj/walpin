@@ -17,7 +17,8 @@
   locks in tenant order and records every call's transaction. Drains, fenced holders and a pin that changes under the statement
   behave as before. A `Begin` whose caller gives up while it waits leaves no record.
 - New flags: `-store-complete-flushers` (default 4) and `-store-begin-flushers` (default 8), the batches in the store at once
-  (at most a quarter and half of the pool; batches of `Complete` never share a tenant),
+  (at most a quarter and half of the pool; batches of `Complete` never share a tenant), and `-store-direct-calls`
+  (how many calls go as single statements before batching; default from the pool size),
   0 for one statement per call as before; `-store-pool` (default 32, as before; `pool_max_conns` in the connection string wins).
   The SQLite store is unchanged.
 ### Added

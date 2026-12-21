@@ -31,6 +31,7 @@ type storeFlags struct {
 	path, dsn *string
 	timeout   *time.Duration
 	flushers  *int
+	direct    *int
 	begins    *int
 	pool      *int
 	skew      *time.Duration
@@ -44,6 +45,7 @@ func addStoreFlags(fs *flag.FlagSet) storeFlags {
 		timeout:  fs.Duration("store-timeout", postgres.DefaultTimeout, "longest one call to a PostgreSQL pin store may take"),
 		flushers: fs.Int("store-complete-flushers", postgres.DefaultCompleteFlushers, "how many batches of end-of-transaction records a PostgreSQL pin store writes at once; 0 writes each on its own"),
 		begins:   fs.Int("store-begin-flushers", postgres.DefaultBeginFlushers, "how many batches of start-of-transaction records a PostgreSQL pin store writes at once; 0 writes each on its own"),
+		direct:   fs.Int("store-direct-calls", -1, "how many start and how many end records a PostgreSQL pin store may write as single statements at once before batching; -1 follows the pool size, 0 batches everything"),
 		pool:     fs.Int("store-pool", 32, "most connections a PostgreSQL pin store opens (a pool_max_conns in the connection string wins)"),
 		skew:     fs.Duration("store-max-clock-skew", postgres.DefaultMaxClockSkew, "how far this host's clock may be from the PostgreSQL pin store server's: refuse to start beyond it, log it later; 0 turns the check off"),
 	}
@@ -74,7 +76,7 @@ func (f storeFlags) check() error {
 
 func (f storeFlags) open(ctx context.Context, minHold time.Duration) (pinStore, error) {
 	if *f.dsn != "" {
-		s, err := postgres.Open(ctx, *f.dsn, minHold, nil, postgres.WithTimeout(*f.timeout), postgres.WithCompleteFlushers(*f.flushers), postgres.WithBeginFlushers(*f.begins), postgres.WithPoolSize(*f.pool), postgres.WithMaxClockSkew(*f.skew))
+		s, err := postgres.Open(ctx, *f.dsn, minHold, nil, postgres.WithTimeout(*f.timeout), postgres.WithCompleteFlushers(*f.flushers), postgres.WithBeginFlushers(*f.begins), postgres.WithDirectCalls(*f.direct), postgres.WithPoolSize(*f.pool), postgres.WithMaxClockSkew(*f.skew))
 		if err != nil {
 			return nil, err
 		}

@@ -38,6 +38,7 @@ walpin proxy -store /var/lib/walpin/pins.db -tenants acme,globex \
 | `-store-dsn` | `$WALPIN_STORE_DSN` | [PostgreSQL pin store](pin-store.md), instead of `-store` |
 | `-store-timeout` | 5s | Longest one call to the PostgreSQL store may take |
 | `-store-pool` | 32 | Most connections to the PostgreSQL store; `pool_max_conns` in the connection string wins |
+| `-store-direct-calls` | -1 (from the pool size: 10 at a pool of 32) | How many start and how many end records may be written as single statements at once before calls are batched; more go directly while nothing is queued and the pool has a free connection. 0 batches everything |
 | `-store-complete-flushers`, `-store-begin-flushers` | 4, 8 | Batches of end-of-transaction and start-of-transaction records in the PostgreSQL store at once, at most a quarter and half of the pool; 0 writes each call on its own |
 | `-store-max-clock-skew` | 2s | How far this host's clock may be from the PostgreSQL store server's: beyond it the proxy (and the runner) refuses to start, and logs it once a minute if it happens later; 0 turns the check off. Metric `walpin_store_clock_skew_seconds` |
 | `-blue`, `-green` | `$WALPIN_BLUE`, `$WALPIN_GREEN` | Connection strings |
@@ -685,9 +686,10 @@ pool of 32, transactions a second, 0.42.0's way against 0.43.0's:
 So batching costs nothing measurable up to one transaction per tenant (2 % less at 16, inside what runs differ by), and is
 ahead from there: 20 % more at 32 and 2.7 times at 128. One run each, on a development machine; an earlier build of 0.43.0,
 whose batches could share tenants and whose `Begin` waited while any batch was running, was 13 to 18 % behind at 16 and 32.
-With a pool of 8 the same benchmark gave 905 against 1,053 at 8 goroutines (one direct call at a time is all that pool
-leaves), 1,640 against 1,062 at 16 and 7,781 against 1,047 at 128: with a small pool and light load, batching off
-(`-store-complete-flushers 0 -store-begin-flushers 0`) is still a little faster. A larger pool uses more of the server's `max_connections` (each proxy opens up to the pool size), so with many proxies set `pool_max_conns` in the connection string.
+With a pool of 8 the same benchmark gave 1,078 against 1,080 at 8 goroutines, 1,657 against 1,086 at 16, 2,519 against
+1,076 at 32 and 7,764 against 1,085 at 128. A small pool leaves room for one direct call beside the batches, so beyond that
+a call also goes directly while nothing is queued and the pool has a connection nobody uses; before that rule the pool of
+8 was 14 % behind at 8 goroutines. A larger pool uses more of the server's `max_connections` (each proxy opens up to the pool size), so with many proxies set `pool_max_conns` in the connection string.
 
 Figures published here before 0.28.2 are withdrawn. The benchmark's table grew
 from run to run, and its query scanned all of it, which distorted the results.

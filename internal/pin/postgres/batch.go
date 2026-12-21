@@ -106,6 +106,8 @@ type queue[R any] struct {
 	// so two statements never wait for each other on a tenant's pin row and
 	// batches for different tenants run side by side. waiting counts the
 	// queued calls of each tenant.
+	// spare reports whether the pool has a connection that nobody is using.
+	spare func() bool
 	// eager lets a call go directly while batches are being written.
 	eager   bool
 	key     func(*R) string
@@ -177,6 +179,18 @@ func (q *queue[R]) take() []*R {
 	return reqs
 }
 
+// room reports whether one more call may go directly: always below directMax,
+// and beyond it while nothing is queued or being written and the pool has a
+// connection nobody uses (spare). So a small pool under light load sends
+// everything directly, as without batching, and under load the connections
+// are left to the batches. The caller holds mu.
+func (q *queue[R]) room() bool {
+	if len(q.direct) < q.directMax {
+		return true
+	}
+	return q.directMax > 0 && q.spare != nil && len(q.pending) == 0 && q.flushing == 0 && q.spare()
+}
+
 // takeFree takes the queued calls of tenants nobody is working on, and marks
 // those tenants busy. The caller holds mu.
 func (q *queue[R]) takeFree() []*R {
@@ -227,7 +241,7 @@ func (q *queue[R]) alone(tenant string) (release func(), ok bool) {
 		// Exclusive by tenant: other tenants' batches do not matter, only that
 		// nobody is working on this tenant and none of its calls is waiting
 		// (they came first).
-		if _, busy := q.busy[tenant]; busy || len(q.direct) >= q.directMax || q.waiting[tenant] > 0 {
+		if _, busy := q.busy[tenant]; busy || !q.room() || q.waiting[tenant] > 0 {
 			return nil, false
 		}
 		q.direct[tenant], q.busy[tenant] = struct{}{}, struct{}{}
@@ -242,7 +256,7 @@ func (q *queue[R]) alone(tenant string) (release func(), ok bool) {
 			}
 		}, true
 	}
-	if _, busy := q.direct[tenant]; busy || len(q.direct) >= q.directMax || (!q.eager && (q.flushing > 0 || len(q.pending) > 0)) {
+	if _, busy := q.direct[tenant]; busy || !q.room() || (!q.eager && (q.flushing > 0 || len(q.pending) > 0)) {
 		return nil, false
 	}
 	q.direct[tenant] = struct{}{}
@@ -296,16 +310,18 @@ func (s *Store) startBatchers() {
 	if s.directCalls == autoDirectCalls {
 		s.directCalls = max(1, (int(s.pool.Config().MaxConns)-s.completeFlushers-s.beginFlushers)/2)
 	}
+	spare := func() bool { return s.pool.Stat().AcquiredConns() < s.pool.Config().MaxConns }
 	if s.completeFlushers > 0 {
 		s.completes = newQueue(s.completeFlushers, s.directCalls, s.flushCompletes, func(r *completeReq, err error) { r.done <- err })
 		// A Complete locks its tenant's pin row, so batches are exclusive by tenant.
+		s.completes.spare = spare
 		s.completes.key, s.completes.busy, s.completes.waiting = func(r *completeReq) string { return r.tenant }, map[string]struct{}{}, map[string]int{}
 	}
 	if s.beginFlushers > 0 {
 		s.begins = newQueue(s.beginFlushers, s.directCalls, s.flushBegins, func(r *beginReq, err error) { r.done <- beginRes{err: err} })
 		// Begins of different tenants do not wait for each other in the store
 		// (they share-lock the pin), so one may go directly while batches run.
-		s.begins.eager = true
+		s.begins.eager, s.begins.spare = true, spare
 	}
 }
 

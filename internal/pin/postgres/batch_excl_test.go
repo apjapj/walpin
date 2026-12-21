@@ -58,3 +58,34 @@ func TestQueueExclusiveByTenant(t *testing.T) {
 		t.Fatalf("left over: %v %v", q.waiting, q.pending)
 	}
 }
+
+// Beyond directMax a call goes directly only while nothing is queued or being
+// written and the pool has a free connection.
+func TestQueueRoom(t *testing.T) {
+	type req struct{ tenant string }
+	spare := true
+	q := newQueue(0, 1, func([]*req) {}, func(*req, error) {})
+	q.spare, q.eager = func() bool { return spare }, true
+	if _, ok := q.alone("a"); !ok {
+		t.Fatal("the first call is below directMax")
+	}
+	rb, ok := q.alone("b")
+	if !ok {
+		t.Fatal("the pool has a free connection and nothing is queued")
+	}
+	spare = false
+	if _, ok := q.alone("c"); ok {
+		t.Fatal("no free connection: c must queue")
+	}
+	spare = true
+	q.add(&req{"c"})
+	if _, ok := q.alone("d"); ok {
+		t.Fatal("a call is queued: d must queue behind it")
+	}
+	rb()
+	q0 := newQueue(0, 0, func([]*req) {}, func(*req, error) {})
+	q0.spare = func() bool { return true }
+	if _, ok := q0.alone("a"); ok {
+		t.Fatal("directMax 0 batches everything")
+	}
+}
