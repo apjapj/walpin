@@ -45,6 +45,8 @@
   transaction, a prepared transaction, a replication slot, a standby's query with `hot_standby_feedback`), vacuum cannot clean the pin table and the store slows down. Each proxy reads it every
   10 s: metrics `walpin_store_oldest_snapshot_seconds` and `walpin_store_pins_dead_rows`, a log line once a minute that names
   the session, a line in `walpin check`, and the alert `WalpinStoreSnapshotHeld`. Needs `pg_monitor` to see other users.
+- `walpin check` notes a pin store whose `min_wal_size` is below 1GB: new WAL files are what the tail of a few tens of
+  milliseconds every 20 s in the stall rig came from. See [docs/pin-store.md](docs/pin-store.md).
 - `-tenant-max-conns` and `-tenant-max-wait` on the proxy: a limit on the transactions one tenant has open at once, so that
   one tenant cannot hold every connection to a cluster. Transactions beyond it wait, then fail. Off by default. Tested on the
   dev clusters (`TestTenantMaxConns`); not tested under load.

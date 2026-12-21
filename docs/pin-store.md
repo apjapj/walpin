@@ -80,6 +80,13 @@ a `.pgpass` file. Give exactly one of a file and a connection string.
   and shows it as `walpin_store_clock_skew_seconds`. It does not stop a running proxy for it. Two hosts that each
   pass can still differ from each other by twice the limit. The check compares with the server it reaches, so after a
   store failover it compares with the new server.
+- **Give the store WAL files to reuse: `min_wal_size` of 1GB or more** (the default is 80MB). When PostgreSQL has no old WAL
+  file to reuse it makes a new one, 16 MB written and synced, and commits wait meanwhile. In the stall rig (800 writes a
+  second, one test host) that was one or more transactions of 25 to 37 ms about every 20 s, and 55 to 78 ms with a
+  synchronous standby, which does the same on its side. With files kept for reuse the slowest transaction with a standby was
+  34 to 46 ms instead of 68 to 79, and without a standby p99.9 fell from about 26 ms to 9 to 16. `walpin check` adds a note
+  when the store's value is below 1GB. Do not turn `wal_init_zero` off instead: with a synchronous standby that made every
+  commit slower and the proxy fell behind (p99 200 to 250 ms).
 - **Keep long transactions off the store server.** A dump, a report or a session left open in a transaction holds a
   snapshot (so does an unread replication slot, or a long query on the store's standby with `hot_standby_feedback`), and while it does vacuum cannot remove the dead versions of the pin rows: the store gets slower for as long as it
   lasts. Each proxy looks for this every 10 seconds, logs it once a minute when a snapshot is older than a minute and shows

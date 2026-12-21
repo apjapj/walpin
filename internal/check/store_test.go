@@ -49,6 +49,7 @@ func TestJudgeStore(t *testing.T) {
 			i.Records = map[pin.Cluster]pin.StoreRecord{pin.Blue: {Recorded: true, System: "7001", Claimed: 2, Settled: 2}}
 		}, Warn, "blue: store"},
 		{"nothing recorded yet", func(i *StoreInfo) { i.Records = map[pin.Cluster]pin.StoreRecord{pin.Blue: {}, pin.Green: {}} }, OK, "not recorded a store yet"},
+		{"small min_wal_size", func(i *StoreInfo) { i.MinWALSize = 80 << 20 }, OK, "min_wal_size is 80 MB"},
 		{"no snapshot held", func(i *StoreInfo) {}, OK, "no snapshot is held open"},
 		{"a short snapshot", func(i *StoreInfo) {
 			i.Health = postgres.Health{OldestSnapshot: 5 * time.Second, HeldBy: "psql, user app, active, pid 7"}

@@ -23,6 +23,7 @@ type StoreInfo struct {
 	Epoch      pin.Epoch
 	InRecovery bool
 	SyncNames  string // synchronous_standby_names
+	MinWALSize int64  // min_wal_size in bytes; 0 if not read
 	Standbys   []Standby
 	// Records is what each cluster has recorded about the store; a cluster that
 	// could not be read is missing and has an entry in RecordErrs.
@@ -38,12 +39,12 @@ type StoreInfo struct {
 // connection to it (the standbys list needs pg_monitor or a superuser to show).
 func ReadStore(ctx context.Context, q Querier) (StoreInfo, error) {
 	var info StoreInfo
-	rows, err := q.Query(ctx, `SELECT pg_is_in_recovery(), current_setting('synchronous_standby_names')`)
+	rows, err := q.Query(ctx, `SELECT pg_is_in_recovery(), current_setting('synchronous_standby_names'), pg_size_bytes(current_setting('min_wal_size'))`)
 	if err != nil {
 		return info, err
 	}
 	if rows.Next() {
-		err = rows.Scan(&info.InRecovery, &info.SyncNames)
+		err = rows.Scan(&info.InRecovery, &info.SyncNames, &info.MinWALSize)
 	}
 	rows.Close()
 	if err == nil {
@@ -124,6 +125,9 @@ func JudgeStore(i StoreInfo) []Result {
 			c.add(OK, "%d of %d standbys are synchronous", sync, len(i.Standbys))
 		}
 	}
+	if i.MinWALSize > 0 && i.MinWALSize < smallMinWAL {
+		c.add(OK, "note: the store's min_wal_size is %d MB. Each time the store has to make a new WAL file instead of reusing an old one, some transactions wait tens of milliseconds, more with a synchronous standby; 1GB or more keeps files for reuse (pin-store.md)", i.MinWALSize>>20)
+	}
 	switch age, who := i.Health.Oldest(); {
 	case i.HealthErr != nil:
 		c.add(Warn, "cannot see whether a snapshot is held open on the store server: %v", i.HealthErr)
@@ -138,6 +142,9 @@ func JudgeStore(i StoreInfo) []Result {
 	}
 	return c.out
 }
+
+// smallMinWAL is the min_wal_size below which check adds a note.
+const smallMinWAL = 1 << 30
 
 // xminNote is how far behind a slot or standby must be for check to mention it.
 const xminNote = 1000
