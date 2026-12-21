@@ -27,6 +27,10 @@ func main() {
 			os.Exit(driftCmd(os.Args[2:]))
 		case "status":
 			os.Exit(statusCmd(os.Args[2:]))
+		case "progress":
+			os.Exit(progressCmd(os.Args[2:]))
+		case "top":
+			os.Exit(topCmd(os.Args[2:]))
 		case "ramp":
 			os.Exit(rampCmd(os.Args[2:]))
 		case "init":
@@ -43,6 +47,6 @@ func main() {
 		fmt.Println("walpin", walpin.Version)
 		return
 	}
-	fmt.Fprintln(os.Stderr, "usage: walpin init (-store PATH | -store-dsn DSN) | walpin run [flags] | walpin proxy [flags] | walpin status [flags] | walpin ramp set|show|pause|resume|history | walpin store version|upgrade | walpin check -blue DSN -green DSN | walpin plan [flags] | walpin drift -blue DSN -green DSN | walpin sequences -blue DSN -green DSN | walpin -version")
+	fmt.Fprintln(os.Stderr, "usage: walpin init (-store PATH | -store-dsn DSN) | walpin run [flags] | walpin proxy [flags] | walpin status [flags] | walpin progress [flags] | walpin top [flags] | walpin ramp set|show|pause|resume|history | walpin store version|upgrade | walpin check -blue DSN -green DSN | walpin plan [flags] | walpin drift -blue DSN -green DSN | walpin sequences -blue DSN -green DSN | walpin -version")
 	os.Exit(1)
 }

@@ -83,6 +83,8 @@ func TestHealthSeesAHeldSnapshot(t *testing.T) {
 	if !strings.Contains(h.HeldBy, "idle in transaction") && !strings.Contains(h.HeldBy, "active") {
 		t.Fatalf("held by %q", h.HeldBy)
 	}
+	// Below SnapshotWarn it is not a problem yet; the call at start must only work.
+	_ = s.StartupProblem(ctx)
 	// The heartbeat reads it, at most every healthEvery, and the metrics show it.
 	if err := s.Heartbeat(ctx, time.Minute); err != nil {
 		t.Fatal(err)

@@ -179,6 +179,32 @@ timeline and, given the connection strings, says how each cluster treats it:
 
 `-tenant acme` shows only that tenant's pin, to answer why it has not moved.
 
+## How far has it got? `walpin progress` and `walpin top`
+```bash
+walpin progress -store-dsn ... -tenants-file tenants.txt -blue ... -green ...
+walpin top -store-dsn ... -tenants-file tenants.txt -blue ... -green ...
+```
+`progress` counts the tenants that are where the ramp wants them, and lists the ones a pin still holds on the other
+cluster, grouped by what they wait for: a transaction in flight, the other cluster confirming their last write (with the
+largest number of bytes still to go), a drain, or only the runner's next pass. `-json` names every tenant.
+
+```
+Ramp: 50% of unpinned tenants to green
+Tenants: 200
+  where the ramp wants them: 96 on green, 100 on blue
+  waiting to move to green: 4
+    waiting for the other cluster: 3, furthest 1204224 bytes behind (acme, bolt, crane)
+    transaction in flight: 1 (dune)
+```
+
+The ramp is taken from `-ramp-file`, else from a PostgreSQL pin store that keeps one (`walpin ramp`), else from
+`-percent`. Use the proxies' `-migration-id` if it is not `default`. Without a tenant list only tenants that have a pin
+are known, so the counts are of those. Without `-blue` and `-green` the reasons are less exact, as for `status`.
+
+`top` shows the same every two seconds (`-every`) on one screen, with the pins that have the most transactions in flight
+or are furthest behind first (`-n 15`), the proxies, and with the PostgreSQL store a line when a session or a
+replication slot keeps its vacuum from working. `-once` prints one reading. Both commands only read.
+
 ## Health checks
 With `-metrics-listen`, both commands also answer:
 

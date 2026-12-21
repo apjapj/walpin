@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.44.0 - unreleased
+### Added
+- `walpin progress`: how many tenants are where the ramp wants them, and which a pin still holds on the other cluster,
+  grouped by what they wait for. `walpin top`: the same every two seconds with the busiest pins, the proxies and the pin
+  store's health. See [docs/operating.md](docs/operating.md).
+- The proxy and the runner log at start when a session or a replication slot already keeps the PostgreSQL pin store's
+  vacuum from working, instead of after the first heartbeat.
+
 ## 0.43.0 - 2026-12-21
 ### Changed
 - PostgreSQL pin store: `Complete` calls are written in batches. A call that arrives while others are in the store waits for the

@@ -79,6 +79,7 @@ func run(args []string) int {
 		return 1
 	}
 	defer s.Close()
+	logStoreProblem(ctx, s)
 	c, err := pg.Open(ctx, pg.Config{
 		BlueDSN: *blue, GreenDSN: *green, LockTimeout: *lockTimeout,
 		Slots: map[pin.Cluster]string{pin.Blue: *blueSlot, pin.Green: *greenSlot},
@@ -371,6 +372,7 @@ func proxyCmd(args []string) int {
 		return 1
 	}
 	defer s.Close()
+	logStoreProblem(ctx, s)
 	var followed *followedRamp
 	if *rampFromStore {
 		rs, err := asRampStore(s)
@@ -584,5 +586,21 @@ func warnRole(ctx context.Context, blue, green string) {
 			}
 		}
 		conn.Close(ctx)
+	}
+}
+
+// logStoreProblem logs, once at start, a session or slot that already keeps the
+// pin store's vacuum from working. Only the PostgreSQL store can tell.
+func logStoreProblem(ctx context.Context, s pinStore) {
+	h, ok := s.(interface {
+		StartupProblem(context.Context) string
+	})
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if p := h.StartupProblem(ctx); p != "" {
+		log.Print("pin store, at start: ", p)
 	}
 }

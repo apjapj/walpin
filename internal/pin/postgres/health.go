@@ -177,6 +177,23 @@ func (s *Store) noteHealth(ctx context.Context) {
 	}
 }
 
+// StartupProblem reads the store's health once and says what is wrong, "" if
+// nothing or if it could not be read. For a line in the log when a proxy or a
+// runner starts: a session that is already holding a snapshot then will slow
+// this store down from its first transaction.
+func (s *Store) StartupProblem(ctx context.Context) string {
+	h, err := s.Health(ctx)
+	if err != nil {
+		return ""
+	}
+	return h.Problem()
+}
+
+// Health reads the store server's health now.
+func (s *Store) Health(ctx context.Context) (Health, error) {
+	return ScanHealth(s.beat.QueryRow(ctx, HealthSQL).Scan)
+}
+
 func (s *Store) writeHealthMetrics(w io.Writer) {
 	if !s.health.ok.Load() {
 		return
