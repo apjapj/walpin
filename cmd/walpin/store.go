@@ -31,6 +31,8 @@ type storeFlags struct {
 	path, dsn *string
 	timeout   *time.Duration
 	flushers  *int
+	begins    *int
+	pool      *int
 }
 
 func addStoreFlags(fs *flag.FlagSet) storeFlags {
@@ -40,6 +42,8 @@ func addStoreFlags(fs *flag.FlagSet) storeFlags {
 		dsn:      fs.String("store-dsn", "", "connection string of a PostgreSQL pin store, instead of -store (env WALPIN_STORE_DSN)"),
 		timeout:  fs.Duration("store-timeout", postgres.DefaultTimeout, "longest one call to a PostgreSQL pin store may take"),
 		flushers: fs.Int("store-complete-flushers", postgres.DefaultCompleteFlushers, "how many batches of end-of-transaction records a PostgreSQL pin store writes at once; 0 writes each on its own"),
+		begins:   fs.Int("store-begin-flushers", postgres.DefaultBeginFlushers, "how many batches of start-of-transaction records a PostgreSQL pin store writes at once; 0 writes each on its own"),
+		pool:     fs.Int("store-pool", 32, "most connections a PostgreSQL pin store opens (a pool_max_conns in the connection string wins)"),
 	}
 }
 
@@ -54,15 +58,18 @@ func (f storeFlags) check() error {
 	if *f.timeout <= 0 {
 		return errors.New("-store-timeout must be positive")
 	}
-	if *f.flushers < 0 {
-		return errors.New("-store-complete-flushers must not be negative")
+	if *f.flushers < 0 || *f.begins < 0 {
+		return errors.New("-store-complete-flushers and -store-begin-flushers must not be negative")
+	}
+	if *f.pool <= 0 {
+		return errors.New("-store-pool must be positive")
 	}
 	return nil
 }
 
 func (f storeFlags) open(ctx context.Context, minHold time.Duration) (pinStore, error) {
 	if *f.dsn != "" {
-		s, err := postgres.Open(ctx, *f.dsn, minHold, nil, postgres.WithTimeout(*f.timeout), postgres.WithCompleteFlushers(*f.flushers))
+		s, err := postgres.Open(ctx, *f.dsn, minHold, nil, postgres.WithTimeout(*f.timeout), postgres.WithCompleteFlushers(*f.flushers), postgres.WithBeginFlushers(*f.begins), postgres.WithPoolSize(*f.pool))
 		if err != nil {
 			return nil, err
 		}

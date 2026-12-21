@@ -367,7 +367,7 @@ func TestConformanceWithoutBatching(t *testing.T) {
 func TestBatchedCompletes(t *testing.T) {
 	ctx := context.Background()
 	s := mustOpen(t, newStore(t), 0, nil)
-	if s.batch == nil {
+	if s.completes == nil {
 		t.Fatal("batching is off by default")
 	}
 	tenants := []string{"a", "b", "c"}
@@ -442,11 +442,11 @@ func TestCloseAnswersQueuedCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.batch.mu.Lock() // hold the queue so the call stays in it
+	s.completes.mu.Lock() // hold the queue so the call stays in it
 	done := make(chan error, 1)
 	go func() { done <- s.Complete(ctx, "a", tok, 1) }()
 	time.Sleep(50 * time.Millisecond)
-	s.batch.mu.Unlock()
+	s.completes.mu.Unlock()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
@@ -496,8 +496,8 @@ func BenchmarkCompleteOneTenant(b *testing.B) {
 // standby: the connection and the locks are held for the wait.
 func BenchmarkManyTenants(b *testing.B) {
 	for _, pool := range []int{4, 8, 32, 64} {
-		for _, fl := range []int{0, 2} {
-			b.Run(fmt.Sprintf("pool=%d/flushers=%d", pool, fl), func(b *testing.B) {
+		for _, fl := range [][2]int{{0, 0}, {2, 0}, {2, 4}, {4, 8}} {
+			b.Run(fmt.Sprintf("pool=%d/complete=%d,begin=%d", pool, fl[0], fl[1]), func(b *testing.B) {
 				ctx := context.Background()
 				base := newStore(b)
 				dsn := base + fmt.Sprintf(" pool_max_conns=%d", pool)
@@ -513,7 +513,7 @@ func BenchmarkManyTenants(b *testing.B) {
 					}
 					c.Close(ctx)
 				}
-				s, err := Open(ctx, dsn, 0, nil, WithCompleteFlushers(fl))
+				s, err := Open(ctx, dsn, 0, nil, WithCompleteFlushers(fl[0]), WithBeginFlushers(fl[1]))
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -537,5 +537,122 @@ func BenchmarkManyTenants(b *testing.B) {
 				})
 			})
 		}
+	}
+}
+
+// Many Begins at once: every call gets its own record, a pin made once with the
+// first caller's preferred side, and nothing is left over.
+func TestBatchedBegins(t *testing.T) {
+	ctx := context.Background()
+	s := mustOpen(t, newStore(t), 0, nil)
+	if s.begins == nil {
+		t.Fatal("begin batching is off by default")
+	}
+	const n = 400
+	type got struct {
+		tenant string
+		owner  pin.Cluster
+		tok    pin.Token
+		err    error
+	}
+	out := make(chan got, n)
+	for i := range n {
+		go func() {
+			tn := fmt.Sprintf("t%d", i%7)
+			o, tok, err := s.Begin(ctx, tn, pin.Blue)
+			out <- got{tn, o, tok, err}
+		}()
+	}
+	seen := map[pin.Token]bool{}
+	for range n {
+		g := <-out
+		if g.err != nil {
+			t.Fatal(g.err)
+		}
+		if g.owner != pin.Blue || seen[g.tok] {
+			t.Fatalf("owner %s, token %d seen before: %v", g.owner, g.tok, seen[g.tok])
+		}
+		seen[g.tok] = true
+	}
+	var recs, pins int
+	if err := s.pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM walpin_store.txns), (SELECT count(*) FROM walpin_store.pins)").Scan(&recs, &pins); err != nil || recs != n || pins != 7 {
+		t.Fatalf("%d records, %d pins, %v; want %d and 7", recs, pins, err, n)
+	}
+	t.Logf("%d Begins in %d batches, %d of them with more than one call", s.begins.calls.Load(), s.begins.batches.Load(), s.begins.multi.Load())
+	// A pin made by someone else keeps its owner whatever this call prefers.
+	if _, err := s.pool.Exec(ctx, "INSERT INTO walpin_store.pins (tenant, owner) VALUES ('green1', 'green')"); err != nil {
+		t.Fatal(err)
+	}
+	o, _, err := s.Begin(ctx, "green1", pin.Blue)
+	if err != nil || o != pin.Green {
+		t.Fatalf("owner %s, %v; want green", o, err)
+	}
+}
+
+// A drain holds the Begins of its tenant only, also inside a batch.
+func TestBatchedBeginsAndADrain(t *testing.T) {
+	ctx := context.Background()
+	s := mustOpen(t, newStore(t), 0, nil)
+	for _, tn := range []string{"held", "free"} {
+		_, tok, err := s.Begin(ctx, tn, pin.Blue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CompleteRead(ctx, tn, tok); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id, _, ok, err := s.StartDrain(ctx, "held", time.Minute)
+	if err != nil || !ok {
+		t.Fatal(err, ok)
+	}
+	heldDone := make(chan error, 1)
+	go func() { _, _, err := s.Begin(ctx, "held", pin.Blue); heldDone <- err }()
+	free := make(chan error, 20)
+	for range 20 {
+		go func() { _, _, err := s.Begin(ctx, "free", pin.Blue); free <- err }()
+	}
+	for range 20 {
+		if err := <-free; err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case err := <-heldDone:
+		t.Fatalf("Begin on a draining tenant returned: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := s.CancelDrain(ctx, "held", id); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-heldDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A fenced holder's batched Begins are refused, and no record is made.
+func TestBatchedBeginsFenced(t *testing.T) {
+	ctx := context.Background()
+	dsn := newStore(t)
+	s := mustOpen(t, dsn, 0, nil)
+	if err := s.Heartbeat(ctx, time.Nanosecond); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	if _, err := s.Condemn(ctx); err != nil {
+		t.Fatal(err)
+	}
+	errs := make(chan error, 30)
+	for i := range 30 {
+		go func() { _, _, err := s.Begin(ctx, fmt.Sprintf("t%d", i%3), pin.Blue); errs <- err }()
+	}
+	for range 30 {
+		if err := <-errs; !errors.Is(err, pin.ErrFenced) {
+			t.Fatalf("Begin by a fenced holder = %v", err)
+		}
+	}
+	var recs int
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM walpin_store.txns").Scan(&recs); err != nil || recs != 0 {
+		t.Fatalf("%d records, %v", recs, err)
 	}
 }

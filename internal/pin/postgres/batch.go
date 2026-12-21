@@ -2,7 +2,9 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"sync"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,6 +14,10 @@ import (
 // DefaultCompleteFlushers is how many batches of Completes can be in the store
 // at once.
 const DefaultCompleteFlushers = 2
+
+// DefaultBeginFlushers is the same for Begins. A Begin is on a client's path, so
+// there are more of them: a Begin waits for a free flusher only when all are busy.
+const DefaultBeginFlushers = 4
 
 // maxBatch bounds one batch statement.
 const maxBatch = 512
@@ -26,8 +32,157 @@ const maxBatch = 512
 func WithCompleteFlushers(n int) Option {
 	return func(s *Store) {
 		if n >= 0 {
-			s.flushers = n
+			s.completeFlushers = n
 		}
+	}
+}
+
+// WithBeginFlushers sets how many batches of Begin calls run in the store at
+// once. A batch holds one connection and makes one commit for many Begins, so
+// with a store that waits for a synchronous standby the pool no longer limits
+// them to one Begin per connection per commit. A Begin that arrives when a
+// flusher is free goes alone, as one statement. Zero turns batching off.
+// Negative values are ignored.
+func WithBeginFlushers(n int) Option {
+	return func(s *Store) {
+		if n >= 0 {
+			s.beginFlushers = n
+		}
+	}
+}
+
+// WithPoolSize sets the most connections the store opens, unless the connection
+// string sets pool_max_conns, which wins. Values of zero or less are ignored.
+func WithPoolSize(n int) Option {
+	return func(s *Store) {
+		if n > 0 {
+			s.poolSize = n
+		}
+	}
+}
+
+var errClosed = errors.New("pin store is closed")
+
+// queue collects calls and hands them in batches to flush, from n goroutines. A
+// call waits only if every flusher is busy, so a lone call is never delayed.
+type queue[R any] struct {
+	mu      sync.Mutex
+	pending []*R
+	wake    chan struct{}
+	stop    chan struct{}
+	wg      sync.WaitGroup
+	once    sync.Once
+	closed  bool
+	fail    func(*R, error)
+	// direct limits the calls that skip the queue and run alone.
+	direct chan struct{}
+	// batches, calls and multi count what was flushed: batches, calls in them, and batches of more than one call.
+	batches, calls, multi atomic.Int64
+}
+
+func newQueue[R any](n int, flush func([]*R), fail func(*R, error)) *queue[R] {
+	q := &queue[R]{wake: make(chan struct{}, 1), stop: make(chan struct{}), fail: fail, direct: make(chan struct{}, 1)}
+	for range n {
+		q.wg.Add(1)
+		go func() {
+			defer q.wg.Done()
+			for {
+				select {
+				case <-q.stop:
+					return
+				case <-q.wake:
+				}
+				for {
+					reqs := q.take()
+					if len(reqs) == 0 {
+						break
+					}
+					// Let another flusher start on what is left.
+					q.signal()
+					q.batches.Add(1)
+					q.calls.Add(int64(len(reqs)))
+					if len(reqs) > 1 {
+						q.multi.Add(1)
+					}
+					flush(reqs)
+				}
+			}
+		}()
+	}
+	return q
+}
+
+func (q *queue[R]) signal() {
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (q *queue[R]) take() []*R {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	n := min(len(q.pending), maxBatch)
+	reqs := q.pending[:n:n]
+	q.pending = q.pending[n:]
+	return reqs
+}
+
+// alone reports whether the caller may run its call as a statement of its own
+// right now, because nobody else is doing so; the caller then calls release.
+// Under light load every call goes this way and nothing waits for a batch; when
+// more arrive than n, the rest queue and go together.
+func (q *queue[R]) alone() (release func(), ok bool) {
+	select {
+	case q.direct <- struct{}{}:
+		return func() { <-q.direct }, true
+	default:
+		return nil, false
+	}
+}
+
+// add queues r; it reports false if the queue is closed.
+func (q *queue[R]) add(r *R) bool {
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return false
+	}
+	q.pending = append(q.pending, r)
+	q.mu.Unlock()
+	q.signal()
+	return true
+}
+
+func (q *queue[R]) close() {
+	q.once.Do(func() { close(q.stop) })
+	q.wg.Wait()
+	// Whatever is still queued is answered, so no caller waits for ever.
+	q.mu.Lock()
+	q.closed = true
+	rest := q.pending
+	q.pending = nil
+	q.mu.Unlock()
+	for _, r := range rest {
+		q.fail(r, errClosed)
+	}
+}
+
+func (s *Store) startBatchers() {
+	if s.completeFlushers > 0 {
+		s.completes = newQueue(s.completeFlushers, s.flushCompletes, func(r *completeReq, err error) { r.done <- err })
+	}
+	if s.beginFlushers > 0 {
+		s.begins = newQueue(s.beginFlushers, s.flushBegins, func(r *beginReq, err error) { r.done <- beginRes{err: err} })
+	}
+}
+
+func (s *Store) closeBatchers() {
+	if s.completes != nil {
+		s.completes.close()
+	}
+	if s.begins != nil {
+		s.begins.close()
 	}
 }
 
@@ -40,84 +195,13 @@ type completeReq struct {
 	done   chan error
 }
 
-// batcher collects Complete calls and writes them together. Each batch is one
-// transaction, so a transaction's record is deleted and its pin advanced
-// together, as with a single Complete: Release and FinishDrain never see one
-// without the other.
-type batcher struct {
-	mu      sync.Mutex
-	pending []*completeReq
-	wake    chan struct{}
-	stop    chan struct{}
-	wg      sync.WaitGroup
-	once    sync.Once
-	closed  bool
-}
-
-func (s *Store) startBatcher() {
-	if s.flushers <= 0 {
-		return
-	}
-	b := &batcher{wake: make(chan struct{}, 1), stop: make(chan struct{})}
-	s.batch = b
-	for range s.flushers {
-		b.wg.Add(1)
-		go func() {
-			defer b.wg.Done()
-			for {
-				select {
-				case <-b.stop:
-					return
-				case <-b.wake:
-				}
-				for {
-					reqs := b.take()
-					if len(reqs) == 0 {
-						break
-					}
-					// Let another flusher start on what is left.
-					b.signal()
-					s.flush(reqs)
-				}
-			}
-		}()
-	}
-}
-
-func (b *batcher) signal() {
-	select {
-	case b.wake <- struct{}{}:
-	default:
-	}
-}
-
-func (b *batcher) take() []*completeReq {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	n := min(len(b.pending), maxBatch)
-	reqs := b.pending[:n:n]
-	b.pending = b.pending[n:]
-	return reqs
-}
-
-func (b *batcher) close() {
-	b.once.Do(func() { close(b.stop) })
-	b.wg.Wait()
-	// Whatever is still queued is answered, so no caller waits for ever.
-	b.mu.Lock()
-	b.closed = true
-	rest := b.pending
-	b.pending = nil
-	b.mu.Unlock()
-	for _, r := range rest {
-		r.done <- errClosed
-	}
-}
-
 // completeBatch deletes the records and advances each tenant's pin once, to the
 // highest position among its records that were there. It returns the ids it
-// deleted. The pins are locked first, in tenant order, as Release does, so two
-// batches and a Release cannot wait for each other.
+// deleted. Each batch is one transaction, so a transaction's record is deleted
+// and its pin advanced together, as with a single Complete: Release and
+// FinishDrain never see one without the other. The pins are locked first, in
+// tenant order, as Release does, so two batches and a Release cannot wait for
+// each other.
 const completeBatch = `WITH b AS (
   SELECT * FROM unnest($1::bigint[], $2::text[], $3::bigint[]) AS t(id, tenant, lsn)
 ), d AS (
@@ -130,14 +214,10 @@ const completeBatch = `WITH b AS (
 )
 SELECT id FROM d`
 
-func (s *Store) flush(reqs []*completeReq) {
-	var err error
-	deleted := map[int64]bool{}
+func (s *Store) flushCompletes(reqs []*completeReq) {
 	if len(reqs) == 1 {
 		// One call: the single statement, one round trip.
-		r := reqs[0]
-		err = s.completeOne(context.Background(), r)
-		r.done <- err
+		reqs[0].done <- s.completeOne(context.Background(), reqs[0])
 		return
 	}
 	ids := make([]int64, len(reqs))
@@ -148,7 +228,8 @@ func (s *Store) flush(reqs []*completeReq) {
 		ids[i], tenants[i], lsns[i] = r.id, r.tenant, r.lsn
 		now = max(now, r.now)
 	}
-	err = s.write(context.Background(), func(tx pgx.Tx) error {
+	deleted := map[int64]bool{}
+	err := s.write(context.Background(), func(tx pgx.Tx) error {
 		clear(deleted)
 		if _, err := tx.Exec(context.Background(), "SELECT 1 FROM walpin_store.pins WHERE tenant = ANY($1) ORDER BY tenant FOR NO KEY UPDATE", tenants); err != nil {
 			return err
@@ -180,18 +261,18 @@ func (s *Store) flush(reqs []*completeReq) {
 
 // complete ends one transaction, queueing it for a batch if batching is on.
 func (s *Store) complete(ctx context.Context, tenant string, t pin.Token, v int64) error {
-	if s.batch == nil {
-		return s.completeOne(ctx, &completeReq{id: int64(t), tenant: tenant, lsn: v, now: s.now().UnixNano()})
+	r := &completeReq{id: int64(t), tenant: tenant, lsn: v, now: s.now().UnixNano()}
+	if s.completes == nil {
+		return s.completeOne(ctx, r)
 	}
-	r := &completeReq{id: int64(t), tenant: tenant, lsn: v, now: s.now().UnixNano(), done: make(chan error, 1)}
-	s.batch.mu.Lock()
-	if s.batch.closed {
-		s.batch.mu.Unlock()
+	if release, ok := s.completes.alone(); ok {
+		defer release()
+		return s.completeOne(ctx, r)
+	}
+	r.done = make(chan error, 1)
+	if !s.completes.add(r) {
 		return errClosed
 	}
-	s.batch.pending = append(s.batch.pending, r)
-	s.batch.mu.Unlock()
-	s.batch.signal()
 	select {
 	case err := <-r.done:
 		return err

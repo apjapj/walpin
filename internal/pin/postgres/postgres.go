@@ -101,9 +101,10 @@ type Store struct {
 	timeout time.Duration
 	slow    slowCalls
 	// flushers and batch group Complete calls; see batch.go.
-	flushers int
-	batch    *batcher
-	calls    callStats
+	completeFlushers, beginFlushers, poolSize int
+	completes                                 *queue[completeReq]
+	begins                                    *queue[beginReq]
+	calls                                     callStats
 }
 
 var (
@@ -114,7 +115,7 @@ var (
 
 // connect makes a pool. Connections are made when first used. opts change the
 // configuration last.
-func connect(ctx context.Context, dsn string, opts ...func(*pgxpool.Config)) (*pgxpool.Pool, error) {
+func connect(ctx context.Context, dsn string, size int, opts ...func(*pgxpool.Config)) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		// The parser's error can repeat the string, password included.
@@ -122,8 +123,8 @@ func connect(ctx context.Context, dsn string, opts ...func(*pgxpool.Config)) (*p
 	}
 	// Every proxy transaction waits for two store writes; pgx's default pool
 	// (the larger of 4 and the CPU count) was the first limit under load.
-	if !strings.Contains(dsn, "pool_max_conns") && cfg.MaxConns < defaultPoolSize {
-		cfg.MaxConns = defaultPoolSize
+	if !strings.Contains(dsn, "pool_max_conns") && int(cfg.MaxConns) < size {
+		cfg.MaxConns = int32(size)
 	}
 	// Single-statement writes run in their own transaction; make it the same
 	// isolation level as the others whatever the server's default.
@@ -144,7 +145,7 @@ func connect(ctx context.Context, dsn string, opts ...func(*pgxpool.Config)) (*p
 // replication has caught up in both directions and no earlier writer is still
 // running.
 func Init(ctx context.Context, dsn string) error {
-	pool, err := connect(ctx, dsn)
+	pool, err := connect(ctx, dsn, defaultPoolSize)
 	if err != nil {
 		return err
 	}
@@ -168,13 +169,13 @@ func Init(ctx context.Context, dsn string) error {
 // It refuses a server with synchronous_commit or fsync off: a pin that a crash
 // can forget is not a pin.
 func Open(ctx context.Context, dsn string, minHold time.Duration, now func() time.Time, opts ...Option) (*Store, error) {
-	s := &Store{holder: pin.NewHolderID(), minHold: minHold, now: now, timeout: DefaultTimeout, flushers: DefaultCompleteFlushers}
+	s := &Store{holder: pin.NewHolderID(), minHold: minHold, now: now, timeout: DefaultTimeout, completeFlushers: DefaultCompleteFlushers, beginFlushers: DefaultBeginFlushers, poolSize: defaultPoolSize}
 	for _, o := range opts {
 		o(s)
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
-	pool, err := connect(ctx, dsn)
+	pool, err := connect(ctx, dsn, s.poolSize)
 	if err != nil {
 		return nil, err
 	}
@@ -198,21 +199,19 @@ func Open(ctx context.Context, dsn string, minHold time.Duration, now func() tim
 		s.now = time.Now
 	}
 	s.pool = pool
-	s.beat, err = connect(ctx, dsn, func(c *pgxpool.Config) { c.MaxConns, c.MinConns = 1, 0 })
+	s.beat, err = connect(ctx, dsn, 1, func(c *pgxpool.Config) { c.MaxConns, c.MinConns = 1, 0 })
 	if err != nil {
 		pool.Close()
 		return nil, err
 	}
-	s.startBatcher()
+	s.startBatchers()
 	return s, nil
 }
 
 // Close closes the connections. It waits no longer than the call timeout:
 // tidying up a connection to a silent server can take much longer.
 func (s *Store) Close() error {
-	if s.batch != nil {
-		s.batch.close()
-	}
+	s.closeBatchers()
 	closed := make(chan struct{})
 	go func() {
 		s.beat.Close()
@@ -272,9 +271,8 @@ func wrap(err error) error {
 }
 
 var (
-	errHeld   = errors.New("held by drain")
-	errRetry  = errors.New("pin changed; try again")
-	errClosed = errors.New("pin store is closed")
+	errHeld  = errors.New("held by drain")
+	errRetry = errors.New("pin changed; try again")
 )
 
 // epochColumns name the server and its timeline. Both are readable by any role.
@@ -331,18 +329,10 @@ func (s *Store) BeginEpoch(ctx context.Context, tenant string, preferred pin.Clu
 		var owner pin.Cluster
 		var epoch pin.Epoch
 		var id, expired int64
-		var condemned, found bool
-		var drain, until int64
-		var tok *int64
 		now := s.now().UnixNano()
-		err := s.statement(ctx, func(ctx context.Context, q *pgxpool.Conn) error {
-			err := q.QueryRow(ctx, beginEpoch, tenant, string(preferred), string(s.holder), now).
-				Scan(&condemned, &found, &owner, &drain, &until, &tok, &epoch.System, &epoch.Timeline)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return errRetry // the pin was released or inserted elsewhere meanwhile
-			}
-			return err
-		})
+		r, err := s.beginOnce(ctx, tenant, preferred, now)
+		owner, epoch, condemned, found := r.owner, r.epoch, r.condemned, r.found
+		drain, until, tok := r.drain, r.until, r.tok
 		expired = 0
 		switch {
 		case err != nil:
