@@ -1,7 +1,10 @@
 package check
 
 import (
+	"time"
+
 	"errors"
+	"github.com/apjapj/walpin/internal/pin/postgres"
 	"strings"
 	"testing"
 
@@ -46,6 +49,15 @@ func TestJudgeStore(t *testing.T) {
 			i.Records = map[pin.Cluster]pin.StoreRecord{pin.Blue: {Recorded: true, System: "7001", Claimed: 2, Settled: 2}}
 		}, Warn, "blue: store"},
 		{"nothing recorded yet", func(i *StoreInfo) { i.Records = map[pin.Cluster]pin.StoreRecord{pin.Blue: {}, pin.Green: {}} }, OK, "not recorded a store yet"},
+		{"no snapshot held", func(i *StoreInfo) {}, OK, "no snapshot is held open"},
+		{"a short snapshot", func(i *StoreInfo) {
+			i.Health = postgres.Health{OldestSnapshot: 5 * time.Second, HeldBy: "psql, user app, active, pid 7"}
+		}, OK, "5s old (a session (psql, user app, active, pid 7))"},
+		{"a snapshot held for long", func(i *StoreInfo) {
+			i.Health = postgres.Health{OldestSnapshot: 90 * time.Minute, HeldBy: "pg_dump, user backup, idle in transaction, pid 7", PinsDead: 400000, PinsLive: 64}
+		}, Warn, "a session (pg_dump, user backup, idle in transaction, pid 7) on the pin store server has held a snapshot for 1h30m0s"},
+		{"a forgotten prepared transaction", func(i *StoreInfo) { i.Health = postgres.Health{OldestPrepared: time.Hour} }, Warn, "a prepared transaction on the pin store server"},
+		{"health unreadable", func(i *StoreInfo) { i.HealthErr = errors.New("permission denied") }, Warn, "cannot see whether a snapshot is held"},
 		{"a record cannot be read", func(i *StoreInfo) {
 			i.Records = nil
 			i.RecordErrs = map[pin.Cluster]error{pin.Green: errors.New("boom")}

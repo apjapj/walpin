@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/apjapj/walpin/internal/pin"
+	"github.com/apjapj/walpin/internal/pin/postgres"
 )
 
 // StoreCluster is the Cluster value of findings about the pin store.
@@ -26,6 +28,10 @@ type StoreInfo struct {
 	// could not be read is missing and has an entry in RecordErrs.
 	Records    map[pin.Cluster]pin.StoreRecord
 	RecordErrs map[pin.Cluster]error
+	// Health is what holds vacuum back on the store server; HealthErr is set
+	// if it could not be read.
+	Health    postgres.Health
+	HealthErr error
 }
 
 // ReadStore reads the server-side facts of a PostgreSQL pin store through a
@@ -54,6 +60,17 @@ func ReadStore(ctx context.Context, q Querier) (StoreInfo, error) {
 	for _, s := range std {
 		info.Standbys = append(info.Standbys, Standby{deref(s.Name), deref(s.State), deref(s.Sync)})
 	}
+	hrows, err := q.Query(ctx, postgres.HealthSQL)
+	if err == nil {
+		if hrows.Next() {
+			info.Health, err = postgres.ScanHealth(hrows.Scan)
+		}
+		hrows.Close()
+		if err == nil {
+			err = hrows.Err()
+		}
+	}
+	info.HealthErr = err
 	return info, nil
 }
 
@@ -106,6 +123,16 @@ func JudgeStore(i StoreInfo) []Result {
 		default:
 			c.add(OK, "%d of %d standbys are synchronous", sync, len(i.Standbys))
 		}
+	}
+	switch age, who := i.Health.Oldest(); {
+	case i.HealthErr != nil:
+		c.add(Warn, "cannot see whether a snapshot is held open on the store server: %v", i.HealthErr)
+	case i.Health.Problem() != "":
+		c.add(Warn, "%s", i.Health.Problem())
+	case age > 0:
+		c.add(OK, "the oldest snapshot on the store server is %v old (%s); %d dead rows for %d pins", age.Round(time.Second), who, i.Health.PinsDead, i.Health.PinsLive)
+	default:
+		c.add(OK, "no snapshot is held open on the store server (as far as this role can see); %d dead rows for %d pins", i.Health.PinsDead, i.Health.PinsLive)
 	}
 	return c.out
 }

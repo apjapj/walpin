@@ -95,6 +95,13 @@ callers of the tenant waited up to 10 s each; 3 failed drains in 50 s were count
 **Do:** fix the store; if it is failing over, [the failover runbook](runbook-failover.md). If it will be down longer than `-lease-ttl`, expect fenced proxies and restart them afterwards (WalpinProxyDown).
 **Tried:** a 3-second store stop: `walpin_proxy_begin_retries_total` went from 0 to 20 and `begin_errors` stayed 0 (clients saw no error). A 20-second stop: the counters did not move again because the proxy was fenced (WalpinProxyDown). `store_call_timeouts_total` stayed 0 in both, so that rule would not have fired. A full store disk (PostgreSQL 16) gave SQLSTATE 53100 for the whole fault and fenced both proxies.
 
+## WalpinStoreSnapshotHeld
+**Means:** another session on the pin store server has had a snapshot open for more than five minutes: a dump, a session left "idle in transaction", a long report, a forgotten prepared transaction. PostgreSQL then keeps every dead version of the pin rows, each transaction has to step over more of them, and the store slows down. In a model run of the store's SQL with a snapshot held throughout, the rate fell to 4 % ([design note](design-inflight-records.md)).
+**Look:** the proxy's log line "pin store: a session (...) on the pin store server has held a snapshot for ...", which names the application, user, state and pid; `walpin check`, which prints the same; on the store server `SELECT pid, usename, application_name, state, xact_start FROM pg_stat_activity WHERE backend_xmin IS NOT NULL ORDER BY xact_start`, and `pg_prepared_xacts`. `walpin_store_pins_dead_rows` shows how far it has gone.
+**Do:** end that session (`pg_terminate_backend(pid)`), or commit or roll back the prepared transaction. Vacuum then catches up without help. Keep dumps and reports off the store server's primary, or give the store a server of its own.
+**Not covered:** a query on the store's standby held through `hot_standby_feedback`, and replication slots, hold vacuum back in the same way and are not seen by this metric. The metric is 0 when the store's role cannot see other sessions (it needs `pg_monitor`).
+**Tried:** a session holding a snapshot is seen by the metric, the log line and `walpin check` (unit test and by hand on the dev clusters). The alert rule itself has not been fired in a rehearsal.
+
 ## What this runbook does not cover
 Scaling decisions, upgrades ([pin-store](pin-store.md#upgrading)), moving a migration back ([runbook-failover](runbook-failover.md)), security incidents, and a cluster failover (see
 [patroni](patroni.md), [repmgr](repmgr.md), [pg-auto-failover](pg-auto-failover.md), [cloudnativepg](cloudnativepg.md)). The alert rules were checked against the exported metric names, and the faults above were

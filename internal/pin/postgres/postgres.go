@@ -96,6 +96,7 @@ type Store struct {
 	// beat is Heartbeat's own connection. Waiting behind a busy pool, a healthy
 	// proxy let its lease lapse and was fenced.
 	beat    *pgxpool.Pool
+	health  health
 	holder  pin.HolderID
 	minHold time.Duration
 	now     func() time.Time
@@ -582,6 +583,7 @@ func (s *Store) Heartbeat(ctx context.Context, ttl time.Duration) error {
 	}
 	if err == nil {
 		s.noteClock(t0, s.wall(), server)
+		s.noteHealth(ctx)
 	}
 	return wrap(err)
 }

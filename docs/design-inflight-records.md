@@ -53,7 +53,7 @@ more than one run, other PostgreSQL versions. A held snapshot for the whole run 
 
 ## Recommendation
 
-1. **Build B now.** It is small, needs no schema change, and a held snapshot on the store server is a real operating
+1. **Build B now** (done in 0.43.0: see [pin-store.md](pin-store.md) and the alert `WalpinStoreSnapshotHeld`). It is small, needs no schema change, and a held snapshot on the store server is a real operating
    hazard today whatever is decided below.
 2. **Do not build D by itself.** It costs a schema change and an upgrade in two steps for a gain that is only visible far
    above the rates walpin runs at, and it leaves the larger problem.

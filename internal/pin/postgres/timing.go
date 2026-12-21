@@ -98,6 +98,7 @@ func (s *Store) WriteMetrics(w io.Writer) {
 	fmt.Fprintf(w, "walpin_store_connections{state=\"in_use\"} %d\nwalpin_store_connections{state=\"max\"} %d\n", st.AcquiredConns(), st.MaxConns())
 	s.writeBatchMetrics(w)
 	s.writeClockMetrics(w)
+	s.writeHealthMetrics(w)
 }
 
 // timed runs f on a pooled connection within the store's timeout, telling apart
