@@ -139,9 +139,13 @@ func Open(ctx context.Context, path string, minHold time.Duration, now func() ti
 		db.Close()
 		return nil, fmt.Errorf("pin store %s: %w", path, err)
 	}
-	if v != schemaVersion {
+	if v < schemaVersion {
 		db.Close()
-		return nil, fmt.Errorf("pin store %s has schema version %d, want %d", path, v, schemaVersion)
+		return nil, fmt.Errorf("pin store %s has schema version %d, this walpin wants %d: run `walpin store upgrade` first", path, v, schemaVersion)
+	}
+	if v > schemaVersion {
+		db.Close()
+		return nil, fmt.Errorf("%w: %s has version %d, this walpin wants %d; upgrade walpin", ErrStoreNewer, path, v, schemaVersion)
 	}
 	if now == nil {
 		now = time.Now

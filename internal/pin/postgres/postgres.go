@@ -194,8 +194,10 @@ func Open(ctx context.Context, dsn string, minHold time.Duration, now func() tim
 	switch {
 	case err != nil:
 		err = fmt.Errorf("pin store is not initialised or not reachable: %w", err)
-	case v != schemaVersion:
-		err = fmt.Errorf("pin store has schema version %d, want %d", v, schemaVersion)
+	case v < schemaVersion:
+		err = fmt.Errorf("pin store has schema version %d, this walpin wants %d: run `walpin store upgrade` first", v, schemaVersion)
+	case v > schemaVersion:
+		err = fmt.Errorf("%w: it has version %d, this walpin wants %d; upgrade walpin", ErrStoreNewer, v, schemaVersion)
 	case syncCommit == "off" || fsync == "off":
 		err = fmt.Errorf("pin store: synchronous_commit is %s and fsync is %s; neither may be off", syncCommit, fsync)
 	}

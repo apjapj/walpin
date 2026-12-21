@@ -53,7 +53,7 @@ business-critical systems.
 | More than one proxy sharing a store | done | tested across processes and, for the PostgreSQL store, hosts |
 | Documented HA layout for the proxy and the runner | partial | [ha-layout](ha-layout.md) (T4.1) and a kill-each-component test, 24 runs, PostgreSQL 16, 18, 19, one machine (T4.2); no load balancer, no separate hosts, no store failover in the layout |
 | Rolling restart of proxies without dropped transactions | partial | graceful shutdown tested; end-to-end rolling restart open (T4.3) |
-| Upgrade path between walpin versions (store format, lock files) | partial | rolling upgrade from 8 tags (v0.22.2 to v0.40.1), SQLite and PostgreSQL stores, 18 runs on PostgreSQL 18: 0 stale reads; the store schema never changed; an old guard fails closed. Not tested: downgrade, grants, PostgreSQL 16 and 19 (T4.4) |
+| Upgrade path between walpin versions (store format, lock files) | partial | rolling upgrade from 8 tags (v0.22.2 to v0.40.1), SQLite and PostgreSQL stores, 18 runs on PostgreSQL 18: 0 stale reads; the store schema never changed, and `walpin store upgrade` (0.43.0) has no step to run yet; an old guard fails closed. Not tested: downgrade, grants, PostgreSQL 16 and 19 (T4.4) |
 | Backup and restore of the pin store | partial | PostgreSQL 16, 18 and 19, one run each: an old SQLite copy restored while replication was held gave 7,000 to 7,400 stale reads; a PostgreSQL base backup restored gave none, but I do not know why; a hot restore fenced both proxies. Not tested: dump and restore, point-in-time recovery (T4.5) |
 | Metrics, status and check commands | done | [operating](operating.md) |
 | Tenants added or removed without a restart | done | `TestReloadTenants`; with `-tenants-file` only, on each proxy |

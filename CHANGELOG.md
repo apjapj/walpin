@@ -28,6 +28,10 @@
   digest of the body), triggers and whether they are enabled, extensions by version, and row-level security with its
   policies. Objects that belong to an extension are left to the extension's version. Tested on the dev clusters.
 - Metrics `walpin_store_batches_total` and `walpin_store_batched_calls_total` for the batches.
+- `walpin store version` and `walpin store upgrade [-dry-run]`: the way in for future changes to the pin store's schema. There
+  is no step to run yet (the schema has not changed), so both report "nothing to do". A proxy or runner on an older store now
+  names the command, and on a newer store says to upgrade walpin. Rules and limits in
+  [docs/pin-store.md](docs/pin-store.md#schema-versions).
 ### Tested
 - Stall rig (loadlab `walpin-stall`, one tenant, 800 writes a second, PostgreSQL 18, one workstation): with `Complete` batched
   12 of 12 runs kept up, p50 4.95 to 5.55 ms, p99 7.7 to 8.4 ms. Runs with `Begin` batched too: see [docs/proxy.md](docs/proxy.md).

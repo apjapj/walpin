@@ -264,7 +264,34 @@ A proxy that dies leaves its in-flight records. The [reaper](reaper.md) clears
 them after fencing the dead proxy.
 
 ## Schema versions
-`Open` refuses a file with another schema version, and there is no migration.
+Each store carries a schema version (SQLite 2, PostgreSQL 1; neither has changed since
+v0.22.2). `Open` refuses a store that is older than the binary, and names the command to run;
+it refuses a store that is newer with "upgrade walpin".
+
+```sh
+walpin store version -store-dsn "$DSN"           # exit 0 current, 3 needs an upgrade, 4 newer than this walpin
+walpin store upgrade -dry-run -store-dsn "$DSN"  # list the steps, change nothing
+walpin store upgrade -store-dsn "$DSN"
+```
+
+**There is no step to run yet.** No schema change has shipped, so both commands report
+"nothing to do" on every store. The command is there so that the first change has a tested
+way in, with the rules fixed beforehand:
+
+- A step only adds (tables, columns with defaults, indexes), so the walpin version before it
+  keeps working on the upgraded store. The order of a rolling upgrade is then: upgrade the
+  store, replace the runners and proxies one by one. Removing or renaming something waits for
+  the version after the one that stopped using it.
+- PostgreSQL: one transaction per step, so a step that fails leaves the store as it was; two
+  upgrades started at once run one after the other (advisory lock); a second run does nothing.
+- SQLite: all steps in one transaction. Stop the proxy and the runner first, since they share
+  the file.
+- No downgrade. An older walpin on an upgraded store is refused at start.
+
+**Tested:** unit tests with made-up steps (dry run, apply, second run, failing step rolled back,
+newer store refused), SQLite and PostgreSQL 19. **Not tested:** a real step, since none exists,
+and so no rolling upgrade across one.
+
 Replacing a pin file follows the same rule as losing one: stop all writers and
 confirm replication has caught up both ways before `Init`.
 
