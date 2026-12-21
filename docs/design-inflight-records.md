@@ -1,0 +1,87 @@
+# Proposal: the in-flight records and the pin row at high rates
+
+Status: **proposal, not built.** Written 2026-12-21 from the loadlab `walpin-churn` runs. Nothing here changes 0.43.0.
+
+## The question
+
+The PostgreSQL pin store writes, for every transaction, one row into `walpin_store.txns` at `Begin` and deletes it at
+`Complete`, and `Complete` updates the tenant's row in `walpin_store.pins`. Two things could limit this at rates above what
+walpin has been run at (800 transactions a second through a proxy):
+
+1. The in-flight table is inserted into and deleted from all the time, so it depends on vacuum.
+2. The pin row is updated in place, so every update leaves a dead version that only vacuum removes.
+
+## What was measured
+
+The store's SQL as of 0.42.0, with `pgbench` and no walpin process, 64 clients over 64 tenants, PostgreSQL 18, one test
+host (48 threads, NVMe), 10 minutes, one run each. `rotate` replaces the one in-flight table by three, written in turn and
+emptied with `TRUNCATE`. "Snapshot held" keeps one transaction open elsewhere for the whole run, as a dump, a stuck client
+or a lagging replication slot does, so vacuum may remove nothing.
+
+| Run | Transactions a second | Slowest 5 s | In-flight table, peak | Pin table, peak |
+|---|---|---|---|---|
+| one table (today) | 17,434 | 8,656 | 99 MB | 0.3 MB |
+| rotating tables | 20,985 | 18,198 | 90 MB | 0.2 MB |
+| one table, snapshot held | 713 | 299 | 41 MB | 33 MB |
+| rotating tables, snapshot held | 657 | 291 | 6 MB | 30 MB |
+| one table, data in memory | 26,928 | 9,162 | 156 MB | 0.4 MB |
+| rotating tables, data in memory | 32,416 | 14,031 | 155 MB | 0.4 MB |
+
+What this says:
+
+- **Without a held snapshot the one table holds up.** It settles at about 100 MB and does not keep growing. Rotation is 20 %
+  faster and steadier (the one table's rate fell by about 40 % in the second half of its run), which matters only far above
+  today's rates.
+- **With a held snapshot both designs fall to 4 % of their rate, and rotation does not help.** The in-flight table is not the
+  cause: rotated, it stays at 6 MB. The pin table is: 64 rows grow to 30 MB of dead versions, and every `Begin` and `Complete`
+  has to get past them. This is the same row that caused the stall at 800 a second, fixed in 0.43.0 by batching.
+- So the first idea, rotating or partitioning the in-flight table, **solves the smaller problem**. The larger one is the
+  update of the pin row.
+
+Not measured: 0.43.0's batched writes (one pin update per tenant and batch), `Release` and drains running at the same time,
+more than one run, other PostgreSQL versions. A held snapshot for the whole run is the worst case.
+
+## Options
+
+| | What changes | Gain | Cost |
+|---|---|---|---|
+| A. Leave it | Nothing. 0.43.0 already updates a pin once per tenant and batch under load | Unknown under a held snapshot until the queued runs are in | None |
+| B. See it | A metric and a `walpin check` line for the store server: age of the oldest snapshot, dead rows in `pins` | The operator hears of a held snapshot before the store slows down. Works with any design | Small. No schema change |
+| C. Table settings | A store upgrade step that sets a lower fill factor and eager autovacuum on `pins` and `txns` | Unmeasured. Cannot help while a snapshot is held | Small. First real use of `walpin store upgrade` |
+| D. Rotate the in-flight table | Three tables, written in turn, emptied with `TRUNCATE` | 20 % and a steadier rate above about 15,000 a second. Nothing under a held snapshot | Schema change, a two-step upgrade (below), tokens that name their table, an idle check over four tables |
+| E. Stop updating the pin per transaction | D, and `Complete` inserts its position into a table that rotates with the in-flight one, taking only a key-share lock on the pin. The runner folds a table into the pins, one update per tenant, before it empties it. `Release` reads a pin's position as the highest of the pin and its unfolded rows | Nothing is updated in place per transaction, so nothing waits for vacuum. A short local try under a held snapshot ran at about 6,000 a second against about 700; that is a smoke test on a development machine, not a result | As D, and `Release` and `FinishDrain` change, which is where a mistake would be an unsafe release |
+
+## Recommendation
+
+1. **Build B now.** It is small, needs no schema change, and a held snapshot on the store server is a real operating
+   hazard today whatever is decided below.
+2. **Do not build D by itself.** It costs a schema change and an upgrade in two steps for a gain that is only visible far
+   above the rates walpin runs at, and it leaves the larger problem.
+3. **Decide on E from three results, none of which exist yet:** the queued churn runs of 0.43.0's batches and of E's SQL,
+   each with and without a held snapshot; the `walpin-release-safety` model run against E's SQL, which must show no unsafe
+   release (the naive design it was written to catch failed in more than half of its releases); and a run with `Release`
+   and drains active.
+4. If E passes, build it behind the upgrade path below. If 0.43.0's batches turn out to hold up under a held snapshot,
+   stop at B and C.
+
+## What E would need (and D too)
+
+- **Rolling upgrade in two steps.** A runner of the version before knows nothing of the new tables: it would see a tenant
+  as idle while a new proxy has a transaction in them, and release its pin. So the new tables cannot be written while any
+  old process is alive. Step one: a version that reads the old and the new tables and still writes the old way; `walpin store
+  upgrade` adds the tables. Step two, once every proxy and runner registered in the store is of that version: `walpin store
+  upgrade -finish` sets a mark in the store, and processes switch to writing the new way at their next heartbeat. The
+  additive rule in [pin-store.md](pin-store.md#schema-versions) holds for the tables, not for the switch; the switch is
+  what needs the mark.
+- **Tokens.** A token must say which table holds its record, for example the low two bits of the number.
+- **Which table to write.** Each proxy picks it from its own clock. A proxy whose clock is off writes into a table the others
+  have left; that is safe, because a table is emptied only when it holds no record, under a lock that excludes writers, and
+  only delays the emptying. The clock check of 0.43.0 bounds how far off a proxy can be.
+- **`TRUNCATE` takes an exclusive lock.** In the runs it got it within 100 ms in 113 of 117 attempts and never held
+  anything up for longer; a table that still held a row was left for the next round. A long statement on the store (a
+  dump taking its locks) would make it wait, so it must use a lock timeout and skip, as in the model.
+- **The reaper and `Snapshot`** read all tables. Fenced holders' records are removed from each.
+- **Tests before it ships:** the conformance suite, the release-safety model, the stall rig as a gate, the kill-mid-batch
+  test, a rolling upgrade across both steps under load, and a held snapshot in the stall rig.
+
+Data and notes: loadlab `targets/walpin-churn/findings/2026-12-21/`.
