@@ -260,8 +260,8 @@ second, a backlog builds and p99 reaches 18 to 46 s, while single begins, statem
 transaction while every `Begin` and every `txns` insert takes a key-share lock on that row. Up to about 8 concurrent statements the row keeps up; from 16 on the
 updates queue behind each other and the store drops to 115 to 300 transactions a second at 800 offered. The same load held 800 a second at 128 concurrent
 clients when the update was left out or moved to a separate table. Tenants spread over the load (4 tenants) did not stall in the probe. The tail figures above
-and the 0.7 s stall come from this and, on one workstation, partly from the disk's own slowdowns, so do not quote them as the proxy's cost. Walpin is not yet changed;
-see `docs/next-steps.md`. Details: loadlab `targets/walpin-stall` and `targets/walpin-multixact`.
+and the 0.7 s stall come from this and, on one workstation, partly from the disk's own slowdowns, so do not quote them as the proxy's cost. **Fixed in 0.43.0:** `Complete` calls are written in batches, one pin update per tenant and batch. With batching the same rig kept up in 12 of 12
+runs on the same workstation (p50 4.95 to 5.55 ms, p99 7.7 to 8.4 ms, slowest transaction 30 to 46 ms); PostgreSQL 18 only, one tenant, PostgreSQL store only. Details: loadlab `targets/walpin-stall` and `targets/walpin-multixact`.
 
 ### What applying client settings costs
 None in round trips. A transaction makes two messages to the cluster at its
@@ -610,8 +610,9 @@ standby (a sleep inside the statement, so the connection and locks are held as d
 
 With a fast commit the pool of 32 is not the limit and batching changes nothing; with a slow commit batching gives 1.7 to 2.3 times the throughput at the same pool, and a
 pool of 8 now does about what 16 did. What is left is `Begin`: each one still holds a connection for its own commit, so at 10 ms the ceiling is about the pool size divided by
-the commit wait (3,200 a second at 32). The next step, if a store with a slow commit needs it, is to batch `Begin` too; that is not done, and these figures are one
-machine, one run each. A larger pool uses more of the server's `max_connections` (each proxy opens up to the pool size), so with many proxies set `pool_max_conns` in the connection string.
+the commit wait (3,200 a second at 32). 0.43.0 batches `Begin` as well (`-store-begin-flushers`, default 4). Same benchmark, 128 goroutines: at a 3 ms wait a pool of 8 gave 6,700 and a pool of 32 gave 5,100 to 6,500; at 10 ms
+a pool of 8 gave 2,500 and a pool of 32 gave 1,800 to 2,500 (runs differ that much on this machine). At 8 goroutines and a 3 ms wait the batched store did 900 to 975 against 1,040 for 0.42.0:
+a call that arrives while others are in the store waits for the next batch. These figures are one machine, one run each. A larger pool uses more of the server's `max_connections` (each proxy opens up to the pool size), so with many proxies set `pool_max_conns` in the connection string.
 
 Figures published here before 0.28.2 are withdrawn. The benchmark's table grew
 from run to run, and its query scanned all of it, which distorted the results.

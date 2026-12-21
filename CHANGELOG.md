@@ -2,20 +2,33 @@
 
 ## 0.43.0 - 2026-12-21
 ### Changed
-- PostgreSQL pin store: `Complete` calls are written in batches. A call that arrives while a batch is in the store waits for the
-  next one, and a batch deletes its transactions' records and advances each tenant's pin once, in one transaction, so the
-  record and the pin still change together and `Release` and `FinishDrain` see no difference. Before, every transaction
-  updated its tenant's pin row; with one tenant writing 800 a second, 16 or more of those updates queued behind each other
-  and the store stopped keeping up for good (found with `pgbench` alone, see loadlab `walpin-multixact`). A single call
-  still runs as one statement, as before. New flag `-store-complete-flushers` (default 2; 0 writes each call on its own).
+- PostgreSQL pin store: `Complete` calls are written in batches. A call that arrives while others are in the store waits for the
+  next batch, and a batch deletes its transactions' records and advances each tenant's pin once, in one transaction and one
+  round trip, so the record and the pin still change together and `Release` and `FinishDrain` see no difference. Before, every
+  transaction updated its tenant's pin row; with one tenant writing 800 a second, 16 or more of those updates queued behind each
+  other and the store stopped keeping up for good (0.42.0: 9 of 18 runs; 0.41.1: 3 of 3). A call that finds nobody else in the
+  store still runs as one statement of its own.
+- PostgreSQL pin store: `Begin` calls are batched the same way: one statement makes the missing pins, reads them with key-share
+  locks in tenant order and records every call's transaction. Drains, fenced holders and a pin that changes under the statement
+  behave as before. A `Begin` whose caller gives up while it waits leaves no record.
+- New flags: `-store-complete-flushers` (default 2) and `-store-begin-flushers` (default 4), the batches in the store at once,
+  0 for one statement per call as before; `-store-pool` (default 32, as before; `pool_max_conns` in the connection string wins).
   The SQLite store is unchanged.
 ### Tested
-- `go test -race ./...` with a PostgreSQL 19 test server, which includes the conformance suite with batching on and off,
-  and new tests for concurrent batches, tokens used twice or never issued, and closing with calls queued. The loadlab
-  `walpin-release-safety` rig (a model of the SQL) found no unsafe release with batching. The stall rig results are in
-  [docs/proxy.md](docs/proxy.md). Not rerun on 0.43.0: the other loadlab rigs, the replication, proxy, chaos and driver suites.
+- Stall rig (loadlab `walpin-stall`, one tenant, 800 writes a second, PostgreSQL 18, one workstation): with `Complete` batched
+  12 of 12 runs kept up, p50 4.95 to 5.55 ms, p99 7.7 to 8.4 ms. Runs with `Begin` batched too: see [docs/proxy.md](docs/proxy.md).
+- Benchmarks (`go test -bench`, a development machine, a sleep standing in for a synchronous standby): at 128 goroutines 1.7 to
+  2.4 times the throughput of 0.42.0 at a pool of 32, more at smaller pools; at 8 goroutines about 6 to 13 % less. Figures in
+  [docs/proxy.md](docs/proxy.md).
+- `go test -race` for the stores and commands with a PostgreSQL 19 test server: the conformance suite with batching on and off;
+  concurrent batches; tokens used twice or never issued; a drain and a fenced holder inside a batch; a caller that gives up;
+  closing with calls queued; and batches, `Release` and drains together (about 31,000 transactions a run, no call failed, no
+  deadlock). The loadlab `walpin-release-safety` rig (a model of the SQL) found no unsafe release with a batched `Complete`.
+- Not rerun on 0.43.0: the other loadlab rigs, the replication, proxy, chaos and driver suites. Not tested: a real synchronous
+  standby, PostgreSQL 16 and 19 in the stall rig, a proxy killed in the middle of a batch.
 ### Upgrade
-- Nothing to do. Start proxies as usual; to go back to one statement per call, pass `-store-complete-flushers 0`.
+- Nothing to do; the store's schema is unchanged. Proxies of 0.42.0 and 0.43.0 sharing a store during a rolling upgrade were not tested. To go back to one
+  statement per call, pass `-store-complete-flushers 0 -store-begin-flushers 0`.
 
 ## 0.42.0 - 2026-12-19
 ### Changed

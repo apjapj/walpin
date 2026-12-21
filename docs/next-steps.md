@@ -21,8 +21,4 @@ Not promises and not a schedule. What is tested today is in [limits](limits.md) 
   [optional patch](patches/pg-proxy-retryable-begin.patch).
 - Not tested: quorum setups in the stale-read check of a split.
 - Two proxies with separate pin stores on the same clusters can block each other's drains. Proxies must share a store.
-- **PostgreSQL store: the pin row is a hot row.** `Complete` updates `pins.lsn` and `pins.last_write` per transaction, while `Begin` and the `txns`
-  foreign key take key-share locks on the same row. On one tenant at 800 tx/s with 16 or more concurrent statements the updates queue and
-  throughput collapses (loadlab `targets/walpin-multixact`). Measured fix candidates, not yet in walpin: move `lsn` and `last_write` to a table that no foreign
-  key points at (held 800 tx/s at 128 clients, worst lag 0.8 ms in the probe), or stop updating per transaction. Needs a schema version bump and changes to
-  `Release`, the drain release and the snapshot query; then rerun `walpin-stall` on a steady-disk host. The SQLite store was not examined.
+- **PostgreSQL store: the pin row was a hot row (fixed in 0.43.0 by batching `Complete`).** Still open: the same test on PostgreSQL 16 and 19, with several busy tenants and with the SQLite store; a real synchronous standby instead of the benchmark's sleep; the stall rig as a pass/fail gate; the churn of the `txns` table at ten times the tested rate (loadlab `targets/walpin-churn`).
