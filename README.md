@@ -94,8 +94,30 @@ writes. The two have not been tested against each other.
 | Routing proxy (`walpin proxy`) | Pins, routes per transaction, guarded against dying, SCRAM login and TLS; see [proxy](docs/proxy.md) |
 
 ## Quick start
-Needs the Go version named in `go.mod`, or use the dev container. The integration test and demo also need Docker with Compose and pulls
-`postgres:18` if it is missing.
+With Docker and Compose, and nothing else installed:
+
+```bash
+dev/run.sh examples/quickstart.sh
+```
+
+It starts two PostgreSQL clusters that replicate to each other and a third for the pin store, then
+walks through a migration of one tenant, printing each command and what it returned
+([the script](examples/quickstart.sh)):
+
+1. An application table on both clusters, replicated both ways.
+2. The guard, `walpin init`, `walpin store version`, `walpin sequences` and `walpin check`.
+3. A ramp at 0 %, a runner and a proxy.
+4. A write through the proxy, which lands on blue and pins the tenant there.
+5. The ramp to 100 %: the tenant stays on blue until green has its write, then its next write
+   goes to green, the application reads it back, and blue receives it by replication.
+6. The ramp back to 0 %, and the history of the three changes.
+
+It takes about a minute after the images are there (`postgres:18` and the dev image, which is
+built on first use), removes everything afterwards, and fails if any step does not do what it
+says; it runs with the other checks in `dev/test-all.sh`. It is a superuser on throwaway
+servers: [Running it](#running-it) below is the real setup.
+
+To work on walpin itself you need the Go version named in `go.mod`, or the dev container:
 
 ```bash
 go test ./...

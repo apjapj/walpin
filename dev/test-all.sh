@@ -8,6 +8,7 @@ dev/run.sh go test -race -count=1 ./...
 dev/run.sh test/integration/replication.sh
 dev/run.sh test/integration/preflight.sh
 dev/run.sh test/demo/run.sh
+dev/run.sh examples/quickstart.sh
 dev/run.sh test/runner/run.sh
 dev/run.sh test/proxy/run.sh
 dev/run.sh test/chaos/run.sh

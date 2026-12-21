@@ -33,6 +33,8 @@
   digest of the body), triggers and whether they are enabled, extensions by version, and row-level security with its
   policies. Objects that belong to an extension are left to the extension's version. Tested on the dev clusters.
 - Metrics `walpin_store_batches_total` and `walpin_store_batched_calls_total` for the batches.
+- A quick start that runs: `dev/run.sh examples/quickstart.sh` moves one tenant from blue to green on throwaway clusters,
+  printing each command, and fails if a step does not do what it says. It is part of `dev/test-all.sh`.
 - `walpin sequences -blue DSN -green DSN`: prints, and does not run, the SQL that makes same-named sequences on the two
   clusters hand out different numbers (both step by 2, blue odd, green even, starting above the highest number used plus
   `-gap`). Sequences that already cannot collide, step by something other than 1, cycle or have no room are listed and left
@@ -65,7 +67,7 @@
   closing with calls queued; the clock check with a shifted clock; and batches, `Release` and drains together (about 31,000 transactions a run, no call failed, no
   deadlock). The loadlab `walpin-release-safety` rig (a model of the SQL) found no unsafe release with a batched `Complete`.
 - `dev/test-all.sh` (unit tests with `-race`, replication, preflight, demo, runner, proxy, chaos and PgBouncer suites,
-  PostgreSQL 18 dev clusters): all passed, before the `walpin store` command was added.
+  PostgreSQL 18 dev clusters): all passed with everything listed here.
 - A proxy killed while it writes batches (loadlab T3.10, PostgreSQL 18, a development machine): 100 kills with the data in
   memory, 0 stale reads in 123,002 reads, every in-flight record cleared, both clusters equal. See
   [docs/test-plan.md](docs/test-plan.md).
