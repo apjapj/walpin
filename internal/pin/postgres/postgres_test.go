@@ -487,3 +487,55 @@ func BenchmarkCompleteOneTenant(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkManyTenants: 64 goroutines over 16 tenants, Begin and Complete, by
+// pool size and batching. go test -run XXX -bench ManyTenants -cpu 8
+//
+// WALPIN_BENCH_COMMIT_MS=3 makes every statement that writes txns take that much
+// longer before it commits, standing in for a store that waits for a synchronous
+// standby: the connection and the locks are held for the wait.
+func BenchmarkManyTenants(b *testing.B) {
+	for _, pool := range []int{4, 8, 32, 64} {
+		for _, fl := range []int{0, 2} {
+			b.Run(fmt.Sprintf("pool=%d/flushers=%d", pool, fl), func(b *testing.B) {
+				ctx := context.Background()
+				base := newStore(b)
+				dsn := base + fmt.Sprintf(" pool_max_conns=%d", pool)
+				if ms := os.Getenv("WALPIN_BENCH_COMMIT_MS"); ms != "" {
+					c, err := pgx.Connect(ctx, base)
+					if err != nil {
+						b.Fatal(err)
+					}
+					if _, err := c.Exec(ctx, "CREATE FUNCTION walpin_store.slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep("+ms+"/1000.0); RETURN NULL; END $$;"+
+						"CREATE TRIGGER slow_i AFTER INSERT ON walpin_store.txns FOR EACH STATEMENT EXECUTE FUNCTION walpin_store.slow();"+
+						"CREATE TRIGGER slow_d AFTER DELETE ON walpin_store.txns FOR EACH STATEMENT EXECUTE FUNCTION walpin_store.slow()"); err != nil {
+						b.Fatal(err)
+					}
+					c.Close(ctx)
+				}
+				s, err := Open(ctx, dsn, 0, nil, WithCompleteFlushers(fl))
+				if err != nil {
+					b.Fatal(err)
+				}
+				defer s.Close()
+				var lsn, n atomic.Int64
+				b.SetParallelism(8)
+				b.ResetTimer()
+				b.RunParallel(func(pb *testing.PB) {
+					tn := fmt.Sprintf("t%d", n.Add(1)%16)
+					for pb.Next() {
+						_, tok, err := s.Begin(ctx, tn, pin.Blue)
+						if err != nil {
+							b.Error(err)
+							return
+						}
+						if err := s.Complete(ctx, tn, tok, pin.LSN(lsn.Add(1))); err != nil {
+							b.Error(err)
+							return
+						}
+					}
+				})
+			})
+		}
+	}
+}
