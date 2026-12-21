@@ -82,11 +82,12 @@ This is a model without the interlock, to see what the lock costs, not a design.
 |---|---|---|
 | E, no pin lock | 25,633 | 25,359 to 25,738 |
 | E, no pin lock, data in memory | 36,065 | 34,498 to 38,617 |
-| E, no pin lock, snapshot held | 25,299 | 25,187 to 25,376 |
 
-Level for the whole run, a third faster than E with the lock at its best, and **a held snapshot costs nothing**: 25,299 a
-second against 657 to 979 for every model that updates or locks the pin row per transaction. So the limit at high rates and
-under a held snapshot is everything a transaction does to its pin row, the update and the share lock both.
+Level for the whole run and a third faster than E with the lock at its best. So what slowed E down was the share lock
+on the pin row.
+
+Not yet measured: this model under a held snapshot. A first run reported 25,299 a second, but the snapshot was not held
+in it (a fault in the rig, corrected; the run is being repeated).
 
 **Option F: E with another interlock.** What the row lock does is keep `Release` from deleting a pin while a `Begin` for
 that tenant is under way (`Release` takes `FOR UPDATE SKIP LOCKED`, which a key-share lock blocks). The same can be had
