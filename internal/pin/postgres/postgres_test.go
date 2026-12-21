@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"strconv"
@@ -452,5 +453,37 @@ func TestCloseAnswersQueuedCompletes(t *testing.T) {
 	s.Close()
 	if err := s.Complete(ctx, "a", tok, 2); err == nil {
 		t.Fatal("Complete on a closed store succeeded")
+	}
+}
+
+// BenchmarkCompleteOneTenant: Begin and Complete from many goroutines on one
+// tenant, the case that stalled. go test -bench CompleteOneTenant -cpu 64
+func BenchmarkCompleteOneTenant(b *testing.B) {
+	for _, n := range []int{0, 1, 2, 4} {
+		b.Run(fmt.Sprintf("flushers=%d", n), func(b *testing.B) {
+			ctx := context.Background()
+			dsn := newStore(b)
+			s, err := Open(ctx, dsn, 0, nil, WithCompleteFlushers(n))
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer s.Close()
+			var lsn atomic.Int64
+			b.SetParallelism(8)
+			b.ResetTimer()
+			b.RunParallel(func(pb *testing.PB) {
+				for pb.Next() {
+					_, tok, err := s.Begin(ctx, "acme", pin.Blue)
+					if err != nil {
+						b.Error(err)
+						return
+					}
+					if err := s.Complete(ctx, "acme", tok, pin.LSN(lsn.Add(1))); err != nil {
+						b.Error(err)
+						return
+					}
+				}
+			})
+		})
 	}
 }
