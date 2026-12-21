@@ -63,6 +63,16 @@ SQL ("progress").
 
 So E as modelled is not ready to build from. It trades one slowdown for another.
 
+**Why it slows down (a first look, a development machine, 200 s, one run each).** Every `Begin` takes a key-share lock on its
+pin row, explicitly and through the foreign key of the in-flight table; that lock is what keeps a pin from being released
+under a `Begin`. Today the per-transaction update of the pin keeps resetting the row's lock state. In E nothing does, so the
+row's lockers are carried as multixacts for the whole run: reads of multixact members went from 124,000 to 58 million in
+three minutes, the multixact age rose without stopping, and most busy sessions were waiting for the content lock of the one
+page that holds all the pins. With the lock taken out of the model (no foreign key, no `FOR KEY SHARE`) the rate was level
+at 14,600 a second for the whole run, against a fall from 14,300 to about 12,500 with it. The same pair is queued on the
+test host. So E needs a different way to keep `Release` and `Begin` apart than a row lock on the pin, and that interlock is
+the part of the store where a mistake is an unsafe release. That is a larger design than E was meant to be.
+
 ## Options
 
 | | What changes | Gain | Cost |
