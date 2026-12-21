@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.43.0 - 2026-12-21
+### Changed
+- PostgreSQL pin store: `Complete` calls are written in batches. A call that arrives while a batch is in the store waits for the
+  next one, and a batch deletes its transactions' records and advances each tenant's pin once, in one transaction, so the
+  record and the pin still change together and `Release` and `FinishDrain` see no difference. Before, every transaction
+  updated its tenant's pin row; with one tenant writing 800 a second, 16 or more of those updates queued behind each other
+  and the store stopped keeping up for good (found with `pgbench` alone, see loadlab `walpin-multixact`). A single call
+  still runs as one statement, as before. New flag `-store-complete-flushers` (default 2; 0 writes each call on its own).
+  The SQLite store is unchanged.
+### Tested
+- `go test -race ./...` with a PostgreSQL 19 test server, which includes the conformance suite with batching on and off,
+  and new tests for concurrent batches, tokens used twice or never issued, and closing with calls queued. The loadlab
+  `walpin-release-safety` rig (a model of the SQL) found no unsafe release with batching. The stall rig results are in
+  [docs/proxy.md](docs/proxy.md). Not rerun on 0.43.0: the other loadlab rigs, the replication, proxy, chaos and driver suites.
+### Upgrade
+- Nothing to do. Start proxies as usual; to go back to one statement per call, pass `-store-complete-flushers 0`.
+
 ## 0.42.0 - 2026-12-19
 ### Changed
 - pg-proxy v0.2.0 (was v0.1.0). Its `Backend.Acquire` became `Backend.Checkout`, which also returns the checkout's metadata; walpin's

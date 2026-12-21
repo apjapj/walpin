@@ -343,3 +343,114 @@ func TestCompleteWithUnknownTokenChangesNothing(t *testing.T) {
 		t.Fatalf("second Complete = %v", err)
 	}
 }
+
+// The conformance tests, with every Complete its own statement.
+func TestConformanceWithoutBatching(t *testing.T) {
+	pintest.Run(t, func(t *testing.T, minHold time.Duration, now func() time.Time) (pin.Store, pin.Store) {
+		dsn := newStore(t)
+		open := func() *Store {
+			s, err := Open(context.Background(), dsn, minHold, now, WithCompleteFlushers(0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { s.Close() })
+			return s
+		}
+		return open(), open()
+	})
+}
+
+// Many Completes at once end up as one record each and the highest position on
+// each pin; a token used twice, or never issued, is unknown, and the pin does not
+// move for it.
+func TestBatchedCompletes(t *testing.T) {
+	ctx := context.Background()
+	s := mustOpen(t, newStore(t), 0, nil)
+	if s.batch == nil {
+		t.Fatal("batching is off by default")
+	}
+	tenants := []string{"a", "b", "c"}
+	const perTenant = 200
+	type txn struct {
+		tenant string
+		tok    pin.Token
+		lsn    pin.LSN
+	}
+	var txns []txn
+	for i := range perTenant {
+		for _, tn := range tenants {
+			_, tok, err := s.Begin(ctx, tn, pin.Blue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			txns = append(txns, txn{tn, tok, pin.LSN(1000*(i+1) + len(tn))})
+		}
+	}
+	errs := make(chan error, len(txns))
+	for _, x := range txns {
+		go func() { errs <- s.Complete(ctx, x.tenant, x.tok, x.lsn) }()
+	}
+	for range txns {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tn := range tenants {
+		var lsn int64
+		if err := s.pool.QueryRow(ctx, "SELECT lsn FROM walpin_store.pins WHERE tenant = $1", tn).Scan(&lsn); err != nil || lsn != 1000*perTenant+1 {
+			t.Fatalf("%s: lsn = %d, %v; want %d", tn, lsn, err, 1000*perTenant+1)
+		}
+	}
+	var left int
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM walpin_store.txns").Scan(&left); err != nil || left != 0 {
+		t.Fatalf("%d records left, %v", left, err)
+	}
+	// Used twice and never issued, at the same moment as good ones.
+	_, t1, _ := s.Begin(ctx, "a", pin.Blue)
+	_, t2, _ := s.Begin(ctx, "b", pin.Blue)
+	res := make(chan error, 6)
+	for _, c := range []struct {
+		tn  string
+		tok pin.Token
+		lsn pin.LSN
+	}{{"a", t1, 5_000_000}, {"b", t2, 5_000_001}, {"c", t1 + 5000, 9_000_000}, {"a", t1, 8_000_000}} {
+		go func() { res <- s.Complete(ctx, c.tn, c.tok, c.lsn) }()
+	}
+	unknown := 0
+	for range 4 {
+		if err := <-res; errors.Is(err, pin.ErrUnknownToken) {
+			unknown++
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if unknown != 2 {
+		t.Fatalf("%d unknown tokens, want 2", unknown)
+	}
+	var c int64
+	if err := s.pool.QueryRow(ctx, "SELECT lsn FROM walpin_store.pins WHERE tenant = 'c'").Scan(&c); err != nil || c != 1000*perTenant+1 {
+		t.Fatalf("pin c moved to %d, %v", c, err)
+	}
+}
+
+// A closed store answers the Completes it still holds.
+func TestCloseAnswersQueuedCompletes(t *testing.T) {
+	ctx := context.Background()
+	s := mustOpen(t, newStore(t), 0, nil)
+	_, tok, err := s.Begin(ctx, "a", pin.Blue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.batch.mu.Lock() // hold the queue so the call stays in it
+	done := make(chan error, 1)
+	go func() { done <- s.Complete(ctx, "a", tok, 1) }()
+	time.Sleep(50 * time.Millisecond)
+	s.batch.mu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if err := s.Complete(ctx, "a", tok, 2); err == nil {
+		t.Fatal("Complete on a closed store succeeded")
+	}
+}

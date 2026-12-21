@@ -100,7 +100,10 @@ type Store struct {
 	now     func() time.Time
 	timeout time.Duration
 	slow    slowCalls
-	calls   callStats
+	// flushers and batch group Complete calls; see batch.go.
+	flushers int
+	batch    *batcher
+	calls    callStats
 }
 
 var (
@@ -165,7 +168,7 @@ func Init(ctx context.Context, dsn string) error {
 // It refuses a server with synchronous_commit or fsync off: a pin that a crash
 // can forget is not a pin.
 func Open(ctx context.Context, dsn string, minHold time.Duration, now func() time.Time, opts ...Option) (*Store, error) {
-	s := &Store{holder: pin.NewHolderID(), minHold: minHold, now: now, timeout: DefaultTimeout}
+	s := &Store{holder: pin.NewHolderID(), minHold: minHold, now: now, timeout: DefaultTimeout, flushers: DefaultCompleteFlushers}
 	for _, o := range opts {
 		o(s)
 	}
@@ -200,12 +203,16 @@ func Open(ctx context.Context, dsn string, minHold time.Duration, now func() tim
 		pool.Close()
 		return nil, err
 	}
+	s.startBatcher()
 	return s, nil
 }
 
 // Close closes the connections. It waits no longer than the call timeout:
 // tidying up a connection to a silent server can take much longer.
 func (s *Store) Close() error {
+	if s.batch != nil {
+		s.batch.close()
+	}
 	closed := make(chan struct{})
 	go func() {
 		s.beat.Close()
@@ -265,8 +272,9 @@ func wrap(err error) error {
 }
 
 var (
-	errHeld  = errors.New("held by drain")
-	errRetry = errors.New("pin changed; try again")
+	errHeld   = errors.New("held by drain")
+	errRetry  = errors.New("pin changed; try again")
+	errClosed = errors.New("pin store is closed")
 )
 
 // epochColumns name the server and its timeline. Both are readable by any role.
@@ -406,9 +414,14 @@ func (s *Store) Complete(ctx context.Context, tenant string, t pin.Token, lsn pi
 	if err != nil {
 		return err
 	}
+	return s.complete(ctx, tenant, t, v)
+}
+
+// completeOne is Complete as one statement of its own.
+func (s *Store) completeOne(ctx context.Context, r *completeReq) error {
 	return s.statement(ctx, func(ctx context.Context, q *pgxpool.Conn) error {
 		var deleted bool
-		if err := q.QueryRow(ctx, complete, int64(t), tenant, string(s.holder), v, s.now().UnixNano()).Scan(&deleted); err != nil {
+		if err := q.QueryRow(ctx, complete, r.id, r.tenant, string(s.holder), r.lsn, r.now).Scan(&deleted); err != nil {
 			return err
 		}
 		if !deleted {
