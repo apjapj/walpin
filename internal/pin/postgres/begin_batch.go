@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,6 +29,8 @@ type beginReq struct {
 	preferred pin.Cluster
 	now       int64
 	done      chan beginRes
+	// gone is set when the caller stopped waiting.
+	gone atomic.Bool
 }
 
 // beginOnce makes one attempt, in a batch if batching is on.
@@ -47,9 +50,48 @@ func (s *Store) beginOnce(ctx context.Context, tenant string, preferred pin.Clus
 	case res := <-r.done:
 		return res, res.err
 	case <-ctx.Done():
-		// The batch may still record a transaction nobody will complete; it
-		// stays in flight until the reaper clears it, as after a lost reply.
+		// Nobody will complete a record made for this call. A flusher that has
+		// not started on it skips it; if the record is made anyway, whoever
+		// gets the reply, this call or the flusher, deletes it.
+		r.gone.Store(true)
+		select {
+		case res := <-r.done:
+			s.dropUnclaimed(r.tenant, res)
+		default:
+		}
 		return beginRes{}, ctx.Err()
+	}
+}
+
+// dropUnclaimed deletes the record of a Begin whose caller has gone. If that
+// fails the record stays in flight until the reaper clears it, as after a lost
+// reply.
+func (s *Store) dropUnclaimed(tenant string, res beginRes) {
+	if res.tok == nil {
+		return
+	}
+	tok := pin.Token(*res.tok)
+	go func() {
+		_ = s.statement(context.Background(), func(ctx context.Context, q *pgxpool.Conn) error {
+			err := deleteTxn(ctx, q, s.holder, tenant, tok)
+			if errors.Is(err, pin.ErrUnknownToken) {
+				return nil
+			}
+			return err
+		})
+	}()
+}
+
+// reply answers one Begin. A caller that left meanwhile either takes the reply
+// itself or leaves it here to be taken back.
+func (s *Store) reply(r *beginReq, res beginRes) {
+	r.done <- res
+	if r.gone.Load() {
+		select {
+		case res := <-r.done:
+			s.dropUnclaimed(r.tenant, res)
+		default:
+		}
 	}
 }
 
@@ -97,13 +139,22 @@ SELECT t.tenant, coalesce((SELECT condemned FROM c), false), p.tenant IS NOT NUL
   coalesce((SELECT array_agg(n.id) FROM n WHERE n.tenant = t.tenant), '{}'::bigint[]), ` + epochColumns + `
 FROM (SELECT DISTINCT tenant FROM r) t LEFT JOIN p ON p.tenant = t.tenant`
 
-func (s *Store) flushBegins(reqs []*beginReq) {
+func (s *Store) flushBegins(all []*beginReq) {
+	reqs := all[:0]
+	for _, r := range all {
+		if !r.gone.Load() {
+			reqs = append(reqs, r)
+		}
+	}
+	if len(reqs) == 0 {
+		return
+	}
 	if len(reqs) == 1 {
 		// One call: the single statement, one round trip.
 		r := reqs[0]
 		res, err := s.beginAlone(context.Background(), r.tenant, r.preferred, r.now)
 		res.err = err
-		r.done <- res
+		s.reply(r, res)
 		return
 	}
 	tenants := make([]string, len(reqs))
@@ -138,12 +189,12 @@ func (s *Store) flushBegins(reqs []*beginReq) {
 	})
 	for _, r := range reqs {
 		if err != nil {
-			r.done <- beginRes{err: err}
+			s.reply(r, beginRes{err: err})
 			continue
 		}
 		x := rows[r.tenant]
 		if x == nil {
-			r.done <- beginRes{err: errRetry}
+			s.reply(r, beginRes{err: errRetry})
 			continue
 		}
 		res := x.res
@@ -152,6 +203,6 @@ func (s *Store) flushBegins(reqs []*beginReq) {
 			x.ids = x.ids[1:]
 			res.tok = &id
 		}
-		r.done <- res
+		s.reply(r, res)
 	}
 }

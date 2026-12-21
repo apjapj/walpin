@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"strconv"
@@ -655,4 +656,174 @@ func TestBatchedBeginsFenced(t *testing.T) {
 	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM walpin_store.txns").Scan(&recs); err != nil || recs != 0 {
 		t.Fatalf("%d records, %v", recs, err)
 	}
+}
+
+// A Begin whose caller gives up while it is queued leaves no record behind.
+func TestCancelledQueuedBeginLeavesNoRecord(t *testing.T) {
+	ctx := context.Background()
+	s := mustOpen(t, newStore(t), 0, nil)
+	// Make the pin, then hold every Begin in the queue.
+	_, tok, err := s.Begin(ctx, "a", pin.Blue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CompleteRead(ctx, "a", tok); err != nil {
+		t.Fatal(err)
+	}
+	release, ok := s.begins.alone() // so the calls below queue
+	if !ok {
+		t.Fatal("the direct slot is taken")
+	}
+	defer release()
+	for round := range 20 {
+		cctx, cancel := context.WithCancel(ctx)
+		type res struct {
+			tok pin.Token
+			err error
+		}
+		out := make(chan res, 10)
+		for range 10 {
+			go func() { _, tok, err := s.Begin(cctx, "a", pin.Blue); out <- res{tok, err} }()
+		}
+		// Cancel at different moments: before, while and after a flusher has them.
+		time.Sleep(time.Duration(round*100) * time.Microsecond)
+		cancel()
+		for range 10 {
+			if r := <-out; r.err == nil {
+				// This caller got its token in time; it ends its transaction.
+				if err := s.CompleteRead(ctx, "a", r.tok); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	// The records of the calls that gave up are deleted in the background.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		var left int
+		if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM walpin_store.txns").Scan(&left); err != nil {
+			t.Fatal(err)
+		}
+		if left == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d records left by cancelled Begins", left)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Batches of Begins and Completes, Release and drains all at once on a few
+// tenants: no call fails, nothing is left in flight, and the test says how often
+// the server had to break a deadlock.
+func TestBatchesReleaseAndDrainsTogether(t *testing.T) {
+	ctx := context.Background()
+	dsn := newStore(t)
+	s := mustOpen(t, dsn, 0, nil)
+	runner := mustOpen(t, dsn, 0, nil)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	var lsn, done atomic.Int64
+	fail := make(chan error, 100)
+	report := func(err error) {
+		select {
+		case fail <- err:
+		default:
+		}
+	}
+	for w := range 48 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				tn := fmt.Sprintf("t%d", (w+i)%5)
+				_, tok, err := s.Begin(ctx, tn, pin.Blue)
+				if err != nil {
+					report(fmt.Errorf("Begin: %w", err))
+					return
+				}
+				if i%4 == 0 {
+					err = s.CompleteRead(ctx, tn, tok)
+				} else {
+					err = s.Complete(ctx, tn, tok, pin.LSN(lsn.Add(1)))
+				}
+				if err != nil {
+					report(fmt.Errorf("Complete: %w", err))
+					return
+				}
+				done.Add(1)
+			}
+		}()
+	}
+	var released, drained atomic.Int64
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			n, err := runner.Release(ctx, pin.Blue, math.MaxInt64)
+			if err != nil {
+				report(fmt.Errorf("Release: %w", err))
+				return
+			}
+			released.Add(int64(n))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			tn := fmt.Sprintf("t%d", i%5)
+			id, _, pinned, err := runner.StartDrain(ctx, tn, 50*time.Millisecond)
+			if err != nil && !errors.Is(err, pin.ErrDraining) {
+				report(fmt.Errorf("StartDrain: %w", err))
+				return
+			}
+			if err != nil || !pinned {
+				continue
+			}
+			ok, err := runner.FinishDrain(ctx, tn, id, math.MaxInt64)
+			if err != nil {
+				report(fmt.Errorf("FinishDrain: %w", err))
+				return
+			}
+			if ok {
+				drained.Add(1)
+				continue
+			}
+			if err := runner.CancelDrain(ctx, tn, id); err != nil {
+				report(fmt.Errorf("CancelDrain: %w", err))
+				return
+			}
+		}
+	}()
+	time.Sleep(4 * time.Second)
+	close(stop)
+	wg.Wait()
+	select {
+	case err := <-fail:
+		t.Fatal(err)
+	default:
+	}
+	var left int
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM walpin_store.txns").Scan(&left); err != nil || left != 0 {
+		t.Fatalf("%d records left, %v", left, err)
+	}
+	t.Logf("%d transactions, %d pins released, %d drained; deadlocks broken and retried: proxy %d, runner %d; Begin batches %d (%d with several calls), Complete batches %d (%d)",
+		done.Load(), released.Load(), drained.Load(), s.victims.Load(), runner.victims.Load(),
+		s.begins.batches.Load(), s.begins.multi.Load(), s.completes.batches.Load(), s.completes.multi.Load())
 }

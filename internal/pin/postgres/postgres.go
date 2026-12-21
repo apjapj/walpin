@@ -22,6 +22,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -102,9 +103,11 @@ type Store struct {
 	slow    slowCalls
 	// flushers and batch group Complete calls; see batch.go.
 	completeFlushers, beginFlushers, poolSize int
-	completes                                 *queue[completeReq]
-	begins                                    *queue[beginReq]
-	calls                                     callStats
+	// victims counts the times the server rolled a call back to break a deadlock and it was run again.
+	victims   atomic.Int64
+	completes *queue[completeReq]
+	begins    *queue[beginReq]
+	calls     callStats
 }
 
 var (
@@ -235,6 +238,7 @@ func (s *Store) write(ctx context.Context, f func(pgx.Tx) error) error {
 			if !victim(err) {
 				break
 			}
+			s.victims.Add(1)
 		}
 		return err
 	})
@@ -249,6 +253,7 @@ func (s *Store) statement(ctx context.Context, f func(context.Context, *pgxpool.
 			if !victim(err) {
 				break
 			}
+			s.victims.Add(1)
 		}
 		return err
 	})

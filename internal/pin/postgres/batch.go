@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/apjapj/walpin/internal/pin"
 )
@@ -229,20 +230,30 @@ func (s *Store) flushCompletes(reqs []*completeReq) {
 		now = max(now, r.now)
 	}
 	deleted := map[int64]bool{}
-	err := s.write(context.Background(), func(tx pgx.Tx) error {
+	// Both statements go in one message and run as one transaction: one round
+	// trip, as for a single Complete.
+	err := s.statement(context.Background(), func(ctx context.Context, q *pgxpool.Conn) error {
 		clear(deleted)
-		if _, err := tx.Exec(context.Background(), "SELECT 1 FROM walpin_store.pins WHERE tenant = ANY($1) ORDER BY tenant FOR NO KEY UPDATE", tenants); err != nil {
+		var b pgx.Batch
+		b.Queue("SELECT 1 FROM walpin_store.pins WHERE tenant = ANY($1) ORDER BY tenant FOR NO KEY UPDATE", tenants)
+		b.Queue(completeBatch, ids, tenants, lsns, string(s.holder), now)
+		br := q.SendBatch(ctx, &b)
+		defer br.Close()
+		if _, err := br.Exec(); err != nil {
 			return err
 		}
-		rows, err := tx.Query(context.Background(), completeBatch, ids, tenants, lsns, string(s.holder), now)
+		rows, err := br.Query()
 		if err != nil {
 			return err
 		}
 		got, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
 		for _, id := range got {
 			deleted[id] = true
 		}
-		return err
+		return br.Close()
 	})
 	for _, r := range reqs {
 		switch {
