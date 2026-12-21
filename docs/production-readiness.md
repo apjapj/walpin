@@ -38,7 +38,7 @@ business-critical systems.
 ## 3. Failure behaviour
 | Item | Status | Evidence or test |
 |---|---|---|
-| Proxy killed with transactions in flight | done | `test/proxy/crash_test.go`, [reaper](reaper.md); and 100 kills under load with the ramp flipping, no stale read, every record cleared (T3.9, `TestPlanT3_9`) |
+| Proxy killed with transactions in flight | done | `test/proxy/crash_test.go`, [reaper](reaper.md); and 100 kills under load with the ramp flipping, no stale read, every record cleared (T3.9, `TestPlanT3_9`); and killed while writing batches to the PostgreSQL store (T3.10, 100 kills, 0.43.0) |
 | Pin store failover (PostgreSQL store, synchronous standby) | partial | one scripted run each; longer outages untested (T3.1). Also tested on PostgreSQL 16, 18 and 19 (0.41.0): writes by a proxy still on the old store before the new timeline is recorded, a runner killed while it waits, a store with a quorum of two standbys, and a failover under write load: no stale read. Under sustained write load the migration stays held for minutes while replication catches up, and the new store's proxies refuse sessions ([pin store](pin-store.md#an-out-of-date-postgresql-store)) |
 | Pin store unreachable: proxy fails closed for writes | partial | documented in [design](design.md); not proven under a timed outage (T3.1) |
 | Runner dead or slow | partial | T3.3 (`TestPlanT3_3`): runner stopped up to 10 min, killed mid-drain, two runners; 0 stale reads, 0 errors; no tenant moves without a runner |

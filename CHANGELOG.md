@@ -42,8 +42,13 @@
   concurrent batches; tokens used twice or never issued; a drain and a fenced holder inside a batch; a caller that gives up;
   closing with calls queued; the clock check with a shifted clock; and batches, `Release` and drains together (about 31,000 transactions a run, no call failed, no
   deadlock). The loadlab `walpin-release-safety` rig (a model of the SQL) found no unsafe release with a batched `Complete`.
-- Not rerun on 0.43.0: the other loadlab rigs, the replication, proxy, chaos and driver suites. Not tested: a real synchronous
-  standby, PostgreSQL 16 and 19 in the stall rig, a proxy killed in the middle of a batch.
+- `dev/test-all.sh` (unit tests with `-race`, replication, preflight, demo, runner, proxy, chaos and PgBouncer suites,
+  PostgreSQL 18 dev clusters): all passed, before the `walpin store` command was added.
+- A proxy killed while it writes batches (loadlab T3.10, PostgreSQL 18, a development machine): 100 kills with the data in
+  memory, 0 stale reads in 123,002 reads, every in-flight record cleared, both clusters equal. See
+  [docs/test-plan.md](docs/test-plan.md).
+- Not rerun on 0.43.0: the other loadlab rigs and the driver suite. Not tested: a real synchronous standby, PostgreSQL 16
+  and 19 in the stall rig and in T3.10.
 ### Upgrade
 - Check that the clocks of the proxy and runner hosts are within 2 s of the pin store server's before upgrading; a host
   further off now refuses to start. Otherwise nothing to do; the store's schema is unchanged. Proxies of 0.42.0 and 0.43.0 sharing a store during a rolling upgrade were not tested. To go back to one
