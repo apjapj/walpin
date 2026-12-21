@@ -41,6 +41,28 @@ What this says:
 Not measured: 0.43.0's batched writes (one pin update per tenant and batch), `Release` and drains running at the same time,
 more than one run, other PostgreSQL versions. A held snapshot for the whole run is the worst case.
 
+## Second series (later the same day)
+
+Same host and settings, one run each: 0.43.0's batches (64 transactions a statement from four connections), and option E's
+SQL ("progress").
+
+| Run | Transactions a second | Slowest 10 s | Two-minute averages | Pin table, peak |
+|---|---|---|---|---|
+| batches | 28,077 | 15,100 | 25,700 to 29,800 | 0.7 MB |
+| batches, snapshot held | 979 | 510 | 1,220 falling to 770 | 29 MB |
+| progress | 19,228 | 11,047 | 22,334 falling to 15,131 | 0.1 MB |
+| progress, snapshot held | 9,677 | 461 | 14,324 / 2,106 / 1,805 / 14,989 / 14,814 | 0.2 MB |
+| progress, data in memory | 19,688 | 4,012 | 31,165 falling to 7,920 | 0.1 MB |
+
+- **0.43.0's batches do not get past a held snapshot.** Fastest of all without one; under 1,000 a second and still falling
+  with one, with the pin table at 29 MB again. So option A is answered: batching fixed the stall at 800 a second, not this.
+- **Option E keeps the pin table small and averages 14 times more under a held snapshot, but is not steady**: four minutes of
+  that run were at about 2,000 a second.
+- **Option E gets slower as it runs when no snapshot is held**, in memory down to a quarter of where it started. Not
+  investigated; a guess is the multixacts that pile up on a pin row that is share-locked all the time and never updated.
+
+So E as modelled is not ready to build from. It trades one slowdown for another.
+
 ## Options
 
 | | What changes | Gain | Cost |
@@ -57,12 +79,13 @@ more than one run, other PostgreSQL versions. A held snapshot for the whole run 
    hazard today whatever is decided below.
 2. **Do not build D by itself.** It costs a schema change and an upgrade in two steps for a gain that is only visible far
    above the rates walpin runs at, and it leaves the larger problem.
-3. **Decide on E from three results, none of which exist yet:** the queued churn runs of 0.43.0's batches and of E's SQL,
+3. **E is not decided, and not ready** (second series above): first find what slows its model down as it runs, and whether
+   that can be removed. Only then the other two results. The original list: **decide on E from three results, none of which exist yet:** the queued churn runs of 0.43.0's batches and of E's SQL,
    each with and without a held snapshot; the `walpin-release-safety` model run against E's SQL, which must show no unsafe
    release (the naive design it was written to catch failed in more than half of its releases); and a run with `Release`
    and drains active.
-4. If E passes, build it behind the upgrade path below. If 0.43.0's batches turn out to hold up under a held snapshot,
-   stop at B and C.
+4. If E passes, build it behind the upgrade path below. 0.43.0's batches did not hold up under a held snapshot, so until
+   then B is the protection: the operator is told, and ends the session that holds the snapshot.
 
 ## What E would need (and D too)
 
