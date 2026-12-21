@@ -27,6 +27,8 @@ WALPIN_GREEN='host=green user=walpin dbname=app' \
 | `-drain-timeout` | 10s | Longest a drain may hold a tenant's new transactions |
 | `-drain-max` | 1 | Tenants that may drain at once |
 | `-percent`, `-percent-file`, `-migration-id` | 0, none, `default` | The proxies' ramp, so that only tenants that want to move are drained. The file is reread every second, overrides included. Required with `-drain-after` |
+| `-ramp-store` | off | Follow the ramp kept in the PostgreSQL pin store instead of `-percent` or `-percent-file` ([proxy](proxy.md#one-ramp-for-every-proxy--ramp-store)) |
+| `-pause-after-errors`, `-pause-lag-bytes`, `-pause-lag-for` | 0, 0, 30s | Pause the ramp in the store when that many passes in a row failed, or replication stays that far behind for that long; 0 never. Need `-ramp-store` |
 | `-metrics-listen` | none | Prometheus metrics, see [operating](operating.md) |
 
 Stop it with SIGINT or SIGTERM. It is safe to run more than one against the same

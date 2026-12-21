@@ -44,6 +44,8 @@ type Config struct {
 	// HeldStats, if set, tells how long the runner has held every pin back
 	// because the store's timeline is not recorded yet.
 	HeldStats *HeldStats
+	// AfterPass, if set, is called with every pass's result.
+	AfterPass func(context.Context, Result)
 }
 
 // HeldStats tells whether the runner is holding pins back, and since when.
@@ -195,6 +197,9 @@ func Run(ctx context.Context, cfg Config) error {
 	for {
 		r := Pass(ctx, cfg)
 		released += r.Released
+		if cfg.AfterPass != nil {
+			cfg.AfterPass(ctx, r)
+		}
 		if ctx.Err() != nil {
 			return nil
 		}

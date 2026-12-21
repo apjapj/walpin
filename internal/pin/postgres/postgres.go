@@ -278,7 +278,8 @@ func victim(err error) bool {
 func wrap(err error) error {
 	switch {
 	case err == nil, errors.Is(err, errHeld), errors.Is(err, errRetry), errors.Is(err, pin.ErrFenced),
-		errors.Is(err, pin.ErrUnknownToken), errors.Is(err, pin.ErrDraining), errors.Is(err, pin.ErrNotCondemned):
+		errors.Is(err, pin.ErrUnknownToken), errors.Is(err, pin.ErrDraining), errors.Is(err, pin.ErrNotCondemned),
+		errors.Is(err, ErrRampPaused), errors.Is(err, ErrNoRamp):
 		return err
 	}
 	return fmt.Errorf("pin store: %w", err)

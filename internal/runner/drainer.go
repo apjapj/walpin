@@ -30,6 +30,8 @@ type DrainConfig struct {
 	// wants the other cluster is drained: draining one that wants to stay would
 	// hold its traffic for nothing.
 	Wants func(tenant string) pin.Cluster
+	// Paused, if set, is asked before drains are started; while it says true none is.
+	Paused func() bool
 }
 
 // DrainStats counts drains since the runner started.
@@ -117,6 +119,9 @@ func (d *drainer) pick(pins []pin.PinInfo, now time.Time, room int) []string {
 // pass starts drains for the tenants that need one. Drains run in the
 // background so that releasing and reaping carry on meanwhile.
 func (d *drainer) pass(ctx context.Context, s pin.Store, pos release.Positions, logf func(string, ...any)) error {
+	if d.cfg.Paused != nil && d.cfg.Paused() {
+		return nil
+	}
 	insp, ok := s.(pin.Inspector)
 	if !ok {
 		return errors.New("automatic draining needs a store that can be listed")

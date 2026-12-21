@@ -7,7 +7,6 @@ Not promises and not a schedule. What is tested today is in [limits](limits.md) 
 | Idea | What it would do | Notes |
 |---|---|---|
 | Mirroring to a throwaway copy | Rehearse an upgrade, for example to PostgreSQL 19, under real load | Never to green: mirrored writes execute, and each tenant must have one writer. pg-proxy's library has best-effort mirroring (it drops copies when the target falls behind and compares no results); walpin does not wire it up. It would need prepared statements (ProxySQL's mirroring page says it does not support them), an expiry time, metrics for dropped copies, and a check that the target is neither blue nor green. |
-| One ramp for several proxies | Change the ramp once instead of on every proxy | Today each proxy reads its own `-percent-file` on `SIGHUP`. Options: keep it in the pin store, which all proxies already share; or configuration sync between proxies, as ProxySQL Cluster does. A first step without code: alert when `walpin_ramp_percent` differs between proxies. The overrides in the file need the same care. |
 
 ## Not planned
 

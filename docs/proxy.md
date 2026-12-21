@@ -45,6 +45,7 @@ walpin proxy -store /var/lib/walpin/pins.db -tenants acme,globex \
 | `-tenants-file` | `$WALPIN_TENANTS_FILE` | The same names from a file, instead of `-tenants`: one or more per line (comma-separated), `#` lines are comments. For long lists: an argument or environment variable is capped at 128 KiB on Linux. Reread on `SIGHUP`, see below |
 | `-percent` | 0 | Share of unpinned tenants sent to green |
 | `-percent-file` | none | A file holding the percentage, and optionally tenants fixed to a cluster, instead of `-percent`; reread on `SIGHUP`, see below |
+| `-ramp-store` | off | Follow the [ramp kept in the PostgreSQL pin store](#one-ramp-for-every-proxy--ramp-store) instead |
 | `-shutdown-timeout` | 30s | On `SIGTERM`, how long transactions in flight may finish before the proxy exits anyway |
 | `-migration-id` | `default` | Seed that spreads tenants over the ramp |
 | `-min-hold` | 0 | Minimum pin time. The runner must use the same value |
@@ -214,6 +215,36 @@ stay open and pinned tenants stay where they are. A file that is empty, missing
 or not a number from 0 to 100 changes nothing, and the log says so. Write the file
 as a whole (write a temporary file, then rename it) so a signal never meets half
 of it. Giving both `-percent` and `-percent-file` is refused.
+
+### One ramp for every proxy: `-ramp-store`
+With a PostgreSQL pin store the ramp can live in the store instead of a file on each host (since 0.43.0):
+
+```
+walpin ramp set 5                      # 5% of unpinned tenants to green
+walpin ramp set 25 acme=green          # 25%, and acme fixed to green
+walpin ramp set -file /etc/walpin/ramp # the same format as a ramp file
+walpin ramp show
+walpin ramp pause -reason "lag on green"
+walpin ramp resume
+walpin ramp history
+```
+
+All take `-store-dsn` or `WALPIN_STORE_DSN`. Start every proxy and the runner with `-ramp-store` (instead of `-percent` or `-percent-file`; giving two is
+refused). They reread the ramp every second and log each change with its version; `walpin ramp history` shows who changed what and when. A proxy or
+runner refuses to start with `-ramp-store` until a ramp has been set.
+
+- **If the store cannot be read**, or holds a ramp a proxy cannot understand, the last ramp read stays in force, the failure is logged once and
+  `walpin_ramp_read_failing` is 1. Proxies that read different versions for a second or two send some unpinned tenants to different sides, as with
+  ramp files changed one host at a time; pins keep each tenant with one writer either way.
+- **A paused ramp** cannot be changed (`walpin ramp set` says why; `-force` changes it and leaves it paused, for backing out), and the runner starts no
+  drain. It does not move anything back and does not stop tenants that are unpinned from following the percentage already set.
+- **The runner can pause it by itself**: `-pause-after-errors N` when N passes in a row failed, and `-pause-lag-bytes B` (with `-pause-lag-for`, 30s)
+  when replication in either direction stays more than B bytes behind. It never resumes; that is yours to decide. `walpin_ramp_paused` is 1 while paused.
+- The ramp's two tables are made in the store the first time a ramp is set; the store's schema version does not change, and proxies without
+  `-ramp-store` ignore them. The SQLite store has no shared ramp: it is on one host, where a ramp file does the same.
+
+Tested: the store calls, the follower and the pause rules in unit tests, and the commands by hand against PostgreSQL 19. Not tested: proxies on several
+hosts following one ramp under load, and a pause during a real migration.
 
 ## Reads and writes
 A transaction counts as a read, and leaves its pin as it was, only if the

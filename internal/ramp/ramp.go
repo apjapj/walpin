@@ -65,6 +65,9 @@ func (r *Ramp) Set(percent int) error {
 	return nil
 }
 
+// Apply replaces the ramp with c, which came from Parse.
+func (r *Ramp) Apply(c Config) { r.v.Store(&c) }
+
 // Parse reads a ramp file. It holds one line with a whole number from 0 to 100,
 // with an optional percent sign, and any number of lines "tenant = blue" or
 // "tenant = green". Blank lines and lines starting with # are ignored. Anything

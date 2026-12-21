@@ -51,6 +51,10 @@ func run(args []string) int {
 	percent := fs.Int("percent", 0, "the proxies' ramp, for draining; use -percent-file if it changes")
 	percentFile := fs.String("percent-file", "", "the proxies' ramp file, reread every second; draining only")
 	migration := fs.String("migration-id", "default", "the proxies' -migration-id; draining only")
+	rampFromStore := fs.Bool("ramp-store", false, "follow the ramp kept in the PostgreSQL pin store (walpin ramp set) instead of -percent or -percent-file")
+	pauseErrs := fs.Int("pause-after-errors", 0, "pause the ramp in the store when this many passes in a row failed; 0 never; needs -ramp-store")
+	pauseLag := fs.Int64("pause-lag-bytes", 0, "pause the ramp in the store when replication in either direction stays this many bytes behind; 0 never; needs -ramp-store")
+	pauseLagFor := fs.Duration("pause-lag-for", 30*time.Second, "how long replication must stay behind -pause-lag-bytes before the ramp is paused")
 	fs.Parse(args)
 	// Passwords belong in the environment, not in the process list.
 	if *blue == "" {
@@ -88,11 +92,64 @@ func run(args []string) int {
 	cfg := runner.Config{Store: s, Positions: c, Fencer: c, Recorder: c, Pruner: c, Interval: *interval, Logf: log.Printf}
 	stats := &runner.DrainStats{}
 	held := &runner.HeldStats{}
+	var followed *followedRamp
+	var rs rampStore
+	if *rampFromStore {
+		if rs, err = asRampStore(s); err != nil {
+			fmt.Fprintln(os.Stderr, "walpin run:", err)
+			return 2
+		}
+		followed = &followedRamp{}
+	} else if *pauseErrs > 0 || *pauseLag > 0 {
+		fmt.Fprintln(os.Stderr, "walpin run: -pause-after-errors and -pause-lag-bytes pause the ramp in the store: give -ramp-store")
+		return 2
+	}
+	setPercent := false
+	fs.Visit(func(f *flag.Flag) { setPercent = setPercent || f.Name == "percent" })
+	if *rampFromStore && (*percentFile != "" || setPercent) {
+		fmt.Fprintln(os.Stderr, "walpin run: use -ramp-store or -percent or -percent-file, not two of them")
+		return 2
+	}
+	rmp, err := ramp.New(*percent)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "walpin run:", err)
+		return 2
+	}
+	if followed != nil {
+		if _, err := followed.load(ctx, rs, rmp); err != nil {
+			log.Printf("walpin run: -ramp-store: %v (set one with `walpin ramp set`)", err)
+			return 1
+		}
+		log.Printf("walpin run: ramp from the store: %s (version %d)", rmp.Get().Describe(), followed.version.Load())
+		go followed.follow(ctx, rs, rmp, time.Second, "walpin run", nil)
+		if *pauseErrs > 0 || *pauseLag > 0 {
+			ap := &runner.AutoPause{AfterErrors: *pauseErrs, LagBytes: *pauseLag, For: *pauseLagFor, Logf: log.Printf,
+				Pause: func(ctx context.Context, reason string) (bool, error) {
+					return rs.RampPause(ctx, true, reason, "runner "+whoami())
+				},
+				Lag: func(ctx context.Context) (int64, error) {
+					var worst int64
+					for _, owner := range []pin.Cluster{pin.Blue, pin.Green} {
+						at, err := c.CurrentLSN(ctx, owner)
+						if err != nil {
+							return 0, err
+						}
+						conf, err := c.Confirmed(ctx, owner)
+						if err != nil {
+							return 0, err
+						}
+						if at > conf {
+							worst = max(worst, int64(at-conf))
+						}
+					}
+					return worst, nil
+				}}
+			cfg.AfterPass = ap.Observe
+		}
+	}
 	if *drainAfter > 0 {
-		setPercent := false
-		fs.Visit(func(f *flag.Flag) { setPercent = setPercent || f.Name == "percent" })
-		if *percentFile == "" && !setPercent {
-			fmt.Fprintln(os.Stderr, "walpin run: -drain-after needs the proxies' ramp: give -percent or -percent-file, so that only tenants that want to move are drained")
+		if *percentFile == "" && !setPercent && followed == nil {
+			fmt.Fprintln(os.Stderr, "walpin run: -drain-after needs the proxies' ramp: give -ramp-store, -percent or -percent-file, so that only tenants that want to move are drained")
 			return 2
 		}
 		if *percentFile != "" && setPercent {
@@ -101,11 +158,6 @@ func run(args []string) int {
 		}
 		if *drainTimeout <= 0 {
 			fmt.Fprintln(os.Stderr, "walpin run: -drain-timeout must be positive")
-			return 2
-		}
-		rmp, err := ramp.New(*percent)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "walpin run:", err)
 			return 2
 		}
 		if *percentFile != "" {
@@ -117,6 +169,10 @@ func run(args []string) int {
 		}
 		cfg.Drain = &runner.DrainConfig{After: *drainAfter, Timeout: *drainTimeout, Max: *drainMax,
 			Wants: func(t string) pin.Cluster { return rmp.Preferred(*migration, t) }}
+		if followed != nil {
+			// A paused ramp moves no busy tenant.
+			cfg.Drain.Paused = followed.paused.Load
+		}
 		cfg.DrainStats = stats
 	}
 	cfg.HeldStats = held
@@ -132,6 +188,9 @@ func run(args []string) int {
 	if *metrics != "" {
 		src := obs.Source{Store: s, Positions: c, Extra: func(w io.Writer) {
 			writeStoreMetrics(w, s)
+			if followed != nil {
+				followed.writeMetrics(w)
+			}
 			fmt.Fprintln(w, "# HELP walpin_runner_drains_total Automatic drains of busy tenants, by outcome.")
 			fmt.Fprintln(w, "# TYPE walpin_runner_drains_total counter")
 			fmt.Fprintf(w, "walpin_runner_drains_total{outcome=\"started\"} %d\n", stats.Started.Load())
@@ -219,6 +278,7 @@ func proxyCmd(args []string) int {
 	migration := fs.String("migration-id", "default", "seed that spreads tenants over the ramp")
 	percent := fs.Int("percent", 0, "share of tenants to send to green, 0 to 100; unpinned tenants only")
 	percentFile := fs.String("percent-file", "", "file holding the percentage instead of -percent; the proxy rereads it on SIGHUP")
+	rampFromStore := fs.Bool("ramp-store", false, "follow the ramp kept in the PostgreSQL pin store (walpin ramp set) instead of -percent or -percent-file; reread every second")
 	minHold := fs.Duration("min-hold", 0, "minimum time to hold a pin; the runner must use the same value")
 	authFile := fs.String("auth-file", envOr("WALPIN_AUTH_FILE", ""), "users in PgBouncer's auth_file format, reread on SIGHUP (env WALPIN_AUTH_FILE)")
 	tlsCert := fs.String("tls-cert-file", "", "server certificate (PEM); with -tls-key-file, makes TLS mandatory")
@@ -270,8 +330,8 @@ func proxyCmd(args []string) int {
 	}
 	setPercent := false
 	fs.Visit(func(f *flag.Flag) { setPercent = setPercent || f.Name == "percent" })
-	if *percentFile != "" && setPercent {
-		fmt.Fprintln(os.Stderr, "walpin proxy: use -percent or -percent-file, not both")
+	if (*percentFile != "" && setPercent) || (*rampFromStore && (*percentFile != "" || setPercent)) {
+		fmt.Fprintln(os.Stderr, "walpin proxy: use one of -ramp-store, -percent and -percent-file")
 		return 2
 	}
 	rmp, err := ramp.New(*percent)
@@ -312,6 +372,21 @@ func proxyCmd(args []string) int {
 		return 1
 	}
 	defer s.Close()
+	var followed *followedRamp
+	if *rampFromStore {
+		rs, err := asRampStore(s)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "walpin proxy:", err)
+			return 2
+		}
+		followed = &followedRamp{}
+		if _, err := followed.load(ctx, rs, rmp); err != nil {
+			log.Printf("walpin proxy: -ramp-store: %v (set one with `walpin ramp set`)", err)
+			return 1
+		}
+		log.Printf("walpin proxy: ramp from the store: %s (version %d)", rmp.Get().Describe(), followed.version.Load())
+		go followed.follow(ctx, rs, rmp, time.Second, "walpin proxy", nil)
+	}
 	c, err := pg.Open(ctx, pg.Config{BlueDSN: *blue, GreenDSN: *green})
 	starting.done("clusters")
 	if err != nil {
@@ -360,6 +435,9 @@ func proxyCmd(args []string) int {
 			fmt.Fprintln(w, "# HELP walpin_ramp_overrides Tenants fixed to one cluster by the ramp file.")
 			fmt.Fprintln(w, "# TYPE walpin_ramp_overrides gauge")
 			fmt.Fprintf(w, "walpin_ramp_overrides %d\n", len(rmp.Get().Overrides))
+			if followed != nil {
+				followed.writeMetrics(w)
+			}
 		}}
 		// Not ctx: /readyz must still answer, with "no", while transactions
 		// finish after a signal.

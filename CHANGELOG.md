@@ -19,6 +19,11 @@
   reads them, and nothing checked that the hosts agree. A proxy or runner now refuses to start when its clock is more than
   `-store-max-clock-skew` (default 2s, 0 turns it off) from the store server's, measures the difference again at every
   heartbeat, logs a larger one once a minute and exports `walpin_store_clock_skew_seconds`. A running proxy is not stopped.
+- One ramp for every proxy, kept in the PostgreSQL pin store: `walpin ramp set|show|pause|resume|history`, and `-ramp-store` on
+  the proxy and the runner, which then reread it every second. Every change is recorded with who made it. A paused ramp cannot
+  be changed (except with `-force`) and the runner starts no drain; the runner can pause it by itself with
+  `-pause-after-errors` and `-pause-lag-bytes`. Metrics `walpin_ramp_version`, `walpin_ramp_paused`, `walpin_ramp_read_failing`.
+  See [docs/proxy.md](docs/proxy.md#one-ramp-for-every-proxy--ramp-store). Not tested on several hosts under load.
 - Metrics `walpin_store_batches_total` and `walpin_store_batched_calls_total` for the batches.
 ### Tested
 - Stall rig (loadlab `walpin-stall`, one tenant, 800 writes a second, PostgreSQL 18, one workstation): with `Complete` batched
