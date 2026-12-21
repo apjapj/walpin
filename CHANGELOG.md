@@ -82,9 +82,12 @@
   memory, 0 stale reads in 123,002 reads, every in-flight record cleared, both clusters equal. Run again on the build with
   tenant-exclusive batches: 100 kills, 0 stale reads in 145,977 reads, 68,641 batches of several `Complete` calls seen, every
   in-flight record cleared. See [docs/test-plan.md](docs/test-plan.md). `dev/test-all.sh` passed on that build too.
-- Not rerun on 0.43.0: the other loadlab rigs and the driver suite. Not tested: PostgreSQL 16 and 19 in T3.10; several
-  hosts following one shared ramp on the final build; `-report-session-state` through the proxy under load (its
-  statement alone takes 0.2 ms).
+- On the newest build: `dev/test-all.sh`; T3.10 on PostgreSQL 16 and 19 (100 kills each, 0 stale in 131,433 and 129,360 reads);
+  the single-host loadlab rigs (store window, HA layout, failures, store backup, pglogical, drain, alerts) with the same
+  verdicts as on 0.42.0, case by case; two proxy hosts following one shared ramp (`-ramp-store`) for 10 minutes with 200
+  tenants: 0 stale in 117,670 reads, all tenants moved, no restart, one client connection cut during its TLS handshake.
+- Not rerun on 0.43.0: the driver suite. Not tested: `-report-session-state` through the proxy under load (its statement
+  alone takes 0.2 ms); a replication slot holding vacuum back by itself; a pause of the shared ramp during a real migration.
 - `-tenant-max-conns` under load (`TestTenantMaxConnsUnderLoad`): 40 clients on one tenant with a limit of 4 made 2,345
   transactions in 8 s, never more than 4 open at once, none failed, and exactly 4 places were free afterwards.
 ### Upgrade
