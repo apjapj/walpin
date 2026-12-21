@@ -316,7 +316,7 @@ transaction while every `Begin` and every `txns` insert takes a key-share lock o
 updates queue behind each other and the store drops to 115 to 300 transactions a second at 800 offered. The same load held 800 a second at 128 concurrent
 clients when the update was left out or moved to a separate table. Tenants spread over the load (4 tenants) did not stall in the probe. The tail figures above
 and the 0.7 s stall come from this and, on one workstation, partly from the disk's own slowdowns, so do not quote them as the proxy's cost. **Fixed in 0.43.0:** `Complete` calls are written in batches, one pin update per tenant and batch. With batching the same rig kept up in 12 of 12
-runs on the same workstation (p50 4.95 to 5.55 ms, p99 7.7 to 8.4 ms, slowest transaction 30 to 46 ms); PostgreSQL 18 only, one tenant, PostgreSQL store only. Details: loadlab `targets/walpin-stall` and `targets/walpin-multixact`.
+runs on the same workstation (p50 4.95 to 5.55 ms, p99 7.7 to 8.4 ms, slowest transaction 30 to 46 ms), and in another 12 of 12 with `Begin` batched as well (p50 5.11 to 5.65 ms, p99 8.05 to 8.45 ms, slowest 35 to 46 ms: on average 0.1 ms more, inside the spread of the runs, so `Begin` batching is on by default); PostgreSQL 18 only, one tenant, PostgreSQL store only. Details: loadlab `targets/walpin-stall` and `targets/walpin-multixact`.
 
 ### What applying client settings costs
 None in round trips. A transaction makes two messages to the cluster at its

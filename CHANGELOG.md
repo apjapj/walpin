@@ -58,7 +58,8 @@
   fuzz tests of the file parsers (LSN, ramp file, auth file, client options, tenants file, sizes).
 ### Tested
 - Stall rig (loadlab `walpin-stall`, one tenant, 800 writes a second, PostgreSQL 18, one workstation): with `Complete` batched
-  12 of 12 runs kept up, p50 4.95 to 5.55 ms, p99 7.7 to 8.4 ms. Runs with `Begin` batched too: see [docs/proxy.md](docs/proxy.md).
+  12 of 12 runs kept up, p50 4.95 to 5.55 ms, p99 7.7 to 8.4 ms; with `Begin` batched too another 12 of 12, p50 5.11 to 5.65 ms, p99 8.05 to 8.45 ms. Both sets are from
+  builds before the direct path, the batched reads and the shared position read were added.
 - Benchmarks (`go test -bench`, a development machine, a sleep standing in for a synchronous standby): at 128 goroutines 1.7 to
   2.4 times the throughput of 0.42.0 at a pool of 32, more at smaller pools; at 8 goroutines the same, at 16 to 32 goroutines 13 to 18 % less. Figures in
   [docs/proxy.md](docs/proxy.md).
