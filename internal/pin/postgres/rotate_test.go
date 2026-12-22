@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/apjapj/walpin/internal/pin"
 )
 
@@ -263,5 +265,55 @@ func TestRotationLosesNoPosition(t *testing.T) {
 		if err := s.pool.QueryRow(ctx, "SELECT lsn FROM walpin_store.pins_now WHERE tenant = $1", fmt.Sprintf("t%d", k)).Scan(&lsn); err != nil || lsn != acked[k].Load() {
 			t.Fatalf("t%d: position %d, last acked %d, %v", k, lsn, acked[k].Load(), err)
 		}
+	}
+}
+
+// A dump of the store's database holds a lock on every table. While it runs
+// the runner cannot empty a rotating table: it must count the failure, lose
+// nothing, go on releasing, and empty the table once the dump has ended.
+func TestRotationWaitsForADump(t *testing.T) {
+	ctx := context.Background()
+	dsn := newStore(t)
+	var clock atomic.Int64
+	clock.Store(int64(1000 * parts * slotSeconds * time.Second)) // the start of a slot of table 0
+	now := func() time.Time { return time.Unix(0, clock.Load()) }
+	s := mustOpen(t, dsn, 0, now)
+	s.wall = now
+	_, tok, err := s.Begin(ctx, "acme", pin.Blue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Complete(ctx, "acme", tok, 500); err != nil {
+		t.Fatal(err)
+	}
+	dump, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dump.Close(ctx)
+	if _, err := dump.Exec(ctx, "BEGIN; LOCK TABLE walpin_store.prog_0, walpin_store.txns_0, walpin_store.pins IN ACCESS SHARE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	// Two slots on, table 0 is the next to be written and so the one to empty.
+	clock.Add(int64(2 * slotSeconds * time.Second))
+	if n, err := s.Release(ctx, pin.Blue, 499); err != nil || n != 0 {
+		t.Fatalf("release under the dump, position not reached: %d %v", n, err)
+	}
+	var kept int64
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM walpin_store.prog_0").Scan(&kept); err != nil || kept != 1 {
+		t.Fatalf("positions in prog_0 under the dump: %d %v, want 1", kept, err)
+	}
+	if s.rotateFails.Load() != 1 || s.rotateOK.Load() != 0 {
+		t.Fatalf("under the dump: %d failures, last success %d; want 1 and none", s.rotateFails.Load(), s.rotateOK.Load())
+	}
+	if _, err := dump.Exec(ctx, "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	clock.Add(int64(rotateEvery))
+	if n, err := s.Release(ctx, pin.Blue, 500); err != nil || n != 1 {
+		t.Fatalf("release after the dump: %d %v, want 1", n, err)
+	}
+	if s.rotateOK.Load() == 0 {
+		t.Fatal("the table was not emptied after the dump ended")
 	}
 }

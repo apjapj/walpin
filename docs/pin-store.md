@@ -346,6 +346,18 @@ store fell from about 17,000 transactions a second to under 1,000 in the model. 
   truncate the rotating tables (`WalpinStoreNotRotating`); other applications' sessions left in a transaction in the same
   database hold back vacuum on `pins` and `holders`. Neither can happen from another database on the same server.
 
+**Backup and restore with version 3**, tried on 22 December 2026:
+
+- An older base backup put back under load (loadlab `walpin-store-backup`, nine cases on PostgreSQL 16, 18 and 19: store
+  stopped, store replaced while the proxies run, replication held): no stale read, as before version 3.
+- `pg_dump -Fc` of a store holding pins, positions and in-flight records in the rotating tables, restored into an empty
+  database (PostgreSQL 19, by hand, once): the views read the same, the sequence of record ids carries on where it was, the
+  guard triggers are there, and `walpin store version` and `walpin status` work on the copy. A copy made this way is another
+  store to walpin (see "Using another store on purpose").
+- A dump while the store is in use: the runner cannot empty a table the dump has locked. It counts the failure, loses no
+  position, goes on releasing, and empties the table once the dump has ended (unit test).
+- Not tried: recovery to a point in time, a dump taken under load, a restore on 16 or 18 by `pg_dump`.
+
 **Tested:** unit tests with made-up steps (dry run, apply, second run, failing step rolled back,
 newer store refused), SQLite and PostgreSQL 19. The step to version 2 on a store with a pin and
 a record of 0.43: the old proxy's `Begin` still holds its pin, an old runner's release and
