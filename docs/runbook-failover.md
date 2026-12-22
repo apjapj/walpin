@@ -111,7 +111,7 @@ Restart the staging proxy with `-begin-wait <value>`.
 | pgbench errors are about something else (deadlock, constraint) | Your script, not the failover | Fix the script and repeat |
 
 ## 5. Check that nothing was left behind
-1. `walpin status -store-dsn "$WALPIN_STORE_DSN"` shows the tenants and any
+1. `walpin status -store-dsn "$WALPIN_STORE_DSN"` (or `walpin top`, which refreshes) shows the tenants and any
    transactions **in flight**. Right after the rehearsal there may be a few;
    after 30 s there should be none from the staging proxy. A record that stays is
    a transaction the proxy could not record: it keeps its tenant pinned until the

@@ -234,6 +234,8 @@ There is no way back to 0.43 once the store is upgraded. Details and what was te
 - [The pin store under CloudNativePG](docs/cloudnativepg.md)
 - [The pin store under repmgr](docs/repmgr.md)
 - [The pin store under pg_auto_failover](docs/pg-auto-failover.md)
+- [Migration runbook](docs/runbook-migration.md): the order of work from first check to the end
+- [Upgrade runbook](docs/runbook-upgrade.md): a new walpin version under a running migration, and 0.43 to 0.44
 - [Failover runbook](docs/runbook-failover.md): choosing and rehearsing `-begin-wait`
 - [Alert runbook](docs/runbook-alerts.md): what to do when each alert fires, and what was tried
 - [Releasing](docs/releasing.md): how a release and the container image are published
