@@ -323,11 +323,14 @@ func TestUpgradeTriesAgainWhenLocked(t *testing.T) {
 		t.Fatalf("one try against a held lock: steps %v err %v", steps, err)
 	}
 	upgradeTries = 4
+	freed := make(chan struct{})
 	go func() {
+		defer close(freed)
 		time.Sleep(6 * time.Second)
 		c.Exec(ctx, "ROLLBACK")
 	}()
 	from, steps, err := Upgrade(ctx, dsn, false)
+	<-freed
 	if err != nil || from != 1 || len(steps) != 2 || steps[0].To != 2 || steps[1].To != 3 {
 		t.Fatalf("upgrade: from %d steps %v err %v", from, steps, err)
 	}
