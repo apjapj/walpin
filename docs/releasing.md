@@ -10,8 +10,9 @@ The release is marked a pre-release for the same reason.
 
 ## Before tagging
 1. `VERSION`, `CHANGELOG.md` (a `## X.Y.Z - date` section) and the README's version line all say the new version (the project rule: every change bumps all three).
-2. `dev/test-all.sh` passes. The workflow runs it again and stops if it fails.
-3. The change is on GitHub, through the maintainer's public-history procedure (not documented in this repository): a clean history with the public identity, no automated-author trailers, a secret scan, and
+2. `dev/vulncheck.sh` reports nothing (it runs `govulncheck` in the development container; a finding in the standard library is fixed by raising the `toolchain` line in `go.mod` and the two Dockerfiles). The workflow does not run it.
+3. `dev/test-all.sh` passes. The workflow runs it again and stops if it fails.
+4. The change is on GitHub, through the maintainer's public-history procedure (not documented in this repository): a clean history with the public identity, no automated-author trailers, a secret scan, and
    `git diff main public-main` empty. **The tag must be made on the commit as it is on GitHub**: the hashes on the private forge differ.
 
 ## Tagging (by the maintainer)
