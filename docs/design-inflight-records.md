@@ -1,6 +1,6 @@
 # Proposal: the in-flight records and the pin row at high rates
 
-Status: **proposal, not built.** Written 2026-12-21 from the loadlab `walpin-churn` runs. Nothing here changes 0.43.0.
+Status: **option F is built in 0.44.0** (store schema versions 2 and 3; see [pin-store.md](pin-store.md)). The rest of this page is the record of how it was decided: written 2026-12-21 from the loadlab `walpin-churn` runs, when nothing was built.
 
 ## The question
 
@@ -112,9 +112,19 @@ model passes against it on PostgreSQL 16, 18 and 19 (0 unsafe releases and 0 pin
 million writes and 149,000 releases), and fails, as it should, with the lock inside the `Begin` statement or with a
 `Release` that takes no lock.
 
-**Built in 0.44.0: the first half**, the advisory locks (store schema version 2, see
-[pin-store.md](pin-store.md#postgresql-version-2-walpin-0440-advisory-locks)). **Not built: the second half**, positions
-in a table of their own and rotating in-flight tables.
+**Built in 0.44.0: both halves.** The advisory locks are store schema version 2; positions in tables of their own and
+rotating in-flight tables are version 3 (see [pin-store.md](pin-store.md)). Measured with the proxy, one tenant, 800 writes a
+second, three runs each on one host (loadlab `walpin-stall`, 22 December 2026):
+
+| | 0.43.0 | 0.44.0 |
+|---|---|---|
+| p99, PostgreSQL 18 | 7.7 to 8.4 ms (12 runs) | 6.8 to 6.9 ms |
+| p99, synchronous standby | 12.9 to 40.5 ms | 8.2 to 8.3 ms |
+| p99, a snapshot held on the store server | 116 to 159 s, falling behind | 6.6 to 6.8 ms (6.7 to 6.9 on PostgreSQL 16 and 19) |
+
+![p99 of each run by version](img/latency-by-version.svg)
+
+Not measured with the proxy: more than one busy tenant, rates above 800 a second, a snapshot held for hours.
 
 ## Options
 

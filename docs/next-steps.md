@@ -22,5 +22,6 @@ Not promises and not a schedule. What is tested today is in [limits](limits.md) 
   [optional patch](patches/pg-proxy-retryable-begin.patch).
 - Not tested: quorum setups in the stale-read check of a split.
 - Two proxies with separate pin stores on the same clusters can block each other's drains. Proxies must share a store.
-- **PostgreSQL store at high rates and under a held snapshot.** A snapshot held open on the store server cut the store's own SQL to 4 % of its rate in a model run, because of dead versions of the pin rows; rotating the in-flight table did not help. Options and a recommendation: [design-inflight-records.md](design-inflight-records.md).
+- **PostgreSQL store under a held snapshot (fixed in 0.44.0).** A transaction no longer updates its pin row; see [design-inflight-records.md](design-inflight-records.md). Still open: several busy tenants, rates above 800 a second with the proxy, a snapshot held for hours, the loadlab safety model extended to the rotation.
+- **A restored SQLite store file is not noticed.** Proposal: [design-sqlite-restore-check.md](design-sqlite-restore-check.md).
 - **PostgreSQL store: the pin row was a hot row (fixed in 0.43.0 by batching `Complete`).** Still open: the same test on PostgreSQL 16 and 19, with several busy tenants and with the SQLite store; a real synchronous standby instead of the benchmark's sleep; the stall rig as a pass/fail gate; the churn of the `txns` table at ten times the tested rate (loadlab `targets/walpin-churn`).
