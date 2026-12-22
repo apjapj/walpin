@@ -298,3 +298,37 @@ func TestReleaseInChunks(t *testing.T) {
 		t.Fatalf("released %d of %d: %v", n, want-2, err)
 	}
 }
+
+// A session reading the pins holds the lock the upgrade's first step needs.
+// One try gives up after 5 s; Upgrade has to try again and finish once the
+// session has gone, and report each step once.
+func TestUpgradeTriesAgainWhenLocked(t *testing.T) {
+	ctx := context.Background()
+	dsn := newDB(t)
+	c, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(ctx)
+	if _, err := c.Exec(ctx, schemaV1+"; INSERT INTO walpin_store.meta VALUES (1)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Exec(ctx, "BEGIN; SELECT count(*) FROM walpin_store.pins"); err != nil {
+		t.Fatal(err)
+	}
+	old := upgradeTries
+	defer func() { upgradeTries = old }()
+	upgradeTries = 1
+	if _, steps, err := Upgrade(ctx, dsn, false); err == nil || len(steps) != 0 || !strings.Contains(err.Error(), "lock") {
+		t.Fatalf("one try against a held lock: steps %v err %v", steps, err)
+	}
+	upgradeTries = 4
+	go func() {
+		time.Sleep(6 * time.Second)
+		c.Exec(ctx, "ROLLBACK")
+	}()
+	from, steps, err := Upgrade(ctx, dsn, false)
+	if err != nil || from != 1 || len(steps) != 2 || steps[0].To != 2 || steps[1].To != 3 {
+		t.Fatalf("upgrade: from %d steps %v err %v", from, steps, err)
+	}
+}

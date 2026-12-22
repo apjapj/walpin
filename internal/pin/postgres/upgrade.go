@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -91,8 +92,36 @@ func Upgrade(ctx context.Context, dsn string, dryRun bool) (from int, steps []Up
 		return 0, nil, fmt.Errorf("pin store: %w", err)
 	}
 	defer conn.Release()
-	return upgrade(ctx, conn.Conn(), schemaVersion, migrations, dryRun)
+	// A step that changes a table waits a few seconds for its lock and gives
+	// up, so that it never queues in front of the proxies. On a busy store one
+	// try may not find the gap: try again, from the step that failed.
+	for try := 1; ; try++ {
+		f, s, err := upgrade(ctx, conn.Conn(), schemaVersion, migrations, dryRun)
+		if try == 1 {
+			from = f
+		}
+		steps = append(steps, s...)
+		var pe *pgconn.PgError
+		if err == nil || try >= upgradeTries || !errors.As(err, &pe) || pe.Code != "55P03" {
+			if err != nil && try > 1 {
+				err = fmt.Errorf("%w (tried %d times)", err, try)
+			}
+			return from, steps, err
+		}
+		select {
+		case <-ctx.Done():
+			return from, steps, err
+		case <-time.After(upgradePause):
+		}
+	}
 }
+
+// upgradeTries is how often Upgrade runs a step whose lock was not free
+// (SQLSTATE 55P03), upgradePause the wait between two tries.
+var (
+	upgradeTries = 12
+	upgradePause = time.Second
+)
 
 // upgradeLock keeps two upgrades from running at once; it is held by the
 // session and released when Upgrade returns.

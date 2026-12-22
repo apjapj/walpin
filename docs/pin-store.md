@@ -339,6 +339,13 @@ store fell from about 17,000 transactions a second to under 1,000 in the model. 
 - `walpin_store_rotation_age_seconds` and the alert `WalpinStoreNotRotating` say when the tables are not being emptied.
 - `walpin status` shows each proxy's walpin version, so you can see when the last 0.43 proxy has gone.
 
+- `walpin store upgrade` waits at most 5 seconds for a table's lock, so that it never queues in front of the proxies, and
+  tries up to 12 times, a second apart. If it still fails, a session is holding a lock on the store's tables (a dump, a
+  client left in a transaction): end it and run the command again; it carries on from the step that failed.
+- Give the store a database of its own. A dump of a database locks every table in it, and while it runs the runner cannot
+  truncate the rotating tables (`WalpinStoreNotRotating`); other applications' sessions left in a transaction in the same
+  database hold back vacuum on `pins` and `holders`. Neither can happen from another database on the same server.
+
 **Tested:** unit tests with made-up steps (dry run, apply, second run, failing step rolled back,
 newer store refused), SQLite and PostgreSQL 19. The step to version 2 on a store with a pin and
 a record of 0.43: the old proxy's `Begin` still holds its pin, an old runner's release and
