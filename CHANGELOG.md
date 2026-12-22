@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.44.0 - unreleased
+## 0.44.0 - 2026-12-22
 ### Changed
 - PostgreSQL pin store, schema version 2: a transaction no longer locks its tenant's pin row and its proxy's row while it
   begins. `Begin` takes two shared advisory locks instead, and `Release`, drains and the reaper the exclusive ones; the

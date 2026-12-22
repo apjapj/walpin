@@ -260,8 +260,14 @@ load with this store. For the proxy with each store, see
 
 ## Upgrading
 
-The store schema has not changed since v0.22.2 (SQLite 2, PostgreSQL 1), so a store from any
-of those versions opens in the current one. The only step is the guard: from a version before
+**From 0.43 to 0.44 with a PostgreSQL store** the store's schema changes, for the first time: follow
+[the three steps below](#postgresql-versions-2-and-3-walpin-0440-advisory-locks-and-no-update-of-the-pin-per-transaction)
+(the store, then the runners at once, then the proxies one by one). **There is no way back**: once the store is
+upgraded a runner of 0.43 is refused, so try it on a copy first. Tested under load on PostgreSQL 16, 18 and 19: no
+stale read, and failed statements only in the second in which each proxy was replaced, as with any restart of a proxy.
+
+The SQLite store's schema has not changed since v0.22.2 (version 2), and the PostgreSQL store's did not until 0.44, so
+a store from any of those versions opens in 0.43. From older versions the only other step is the guard: from a version before
 0.26.0, run [guard.sql](../deploy/sql/guard.sql) and its grants on both clusters first.
 Without it the new proxies refuse to serve, the new runner holds every pin, and `walpin check`
 reports "the guard is out of date"; nothing is read stale, but clients get errors.
@@ -308,8 +314,8 @@ drains and the reaper take the exclusive ones. Nothing is written to the rows.
 
 Upgrading from 0.43:
 
-1. `walpin store upgrade` with the 0.44 binary. It drops the foreign key and adds two guard
-   triggers. It needs both tables for an instant and gives up after 5 s rather than queue
+1. `walpin store upgrade` with the 0.44 binary. It runs two steps: it drops the foreign key and adds two guard
+   triggers, then adds the rotating tables and views. The first needs both tables for an instant and gives up after 5 s rather than queue
    behind a long transaction (a dump of the store, say) with every `Begin` behind it; run it
    again then.
 2. Replace the runner at once. **A runner of 0.43 on the upgraded store releases nothing and

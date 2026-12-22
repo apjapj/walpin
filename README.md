@@ -6,7 +6,7 @@ LSN-released database pins for gradual PostgreSQL migrations and blue/green spli
 
 <img src="docs/animation/walpin.gif" alt="An animation: walpin sits between an app and two databases, moves tenants from blue to green a few at a time, pins a tenant to blue after a write, and lifts the pin once green has caught up" width="720">
 
-**Version 0.44.0 (unreleased). Working proxy with the dead-proxy guard, SCRAM login and TLS. Early software, not yet for production use: see the [limits](docs/limits.md).**
+**Version 0.44.0. Working proxy with the dead-proxy guard, SCRAM login and TLS. Early software, not yet for production use: see the [limits](docs/limits.md).**
 
 ## The problem
 With two writable clusters replicating to each other, moving a tenant before its
@@ -205,6 +205,16 @@ the proxy (applications, PgBouncer, walpin, clusters), never between the proxy a
 a cluster. The repository also has an overlay with a pooler in front of each
 cluster, with a smoke test for queries and `PAUSE`/`RESUME`; it is not for use
 behind `walpin proxy`. See [PgBouncer](docs/pgbouncer.md).
+
+## Upgrading from 0.43
+
+With the SQLite store, replace the binaries. With the PostgreSQL store, 0.44 changes the store's schema:
+
+1. `walpin store upgrade -store-dsn ...` with the 0.44 binary (`-dry-run` shows the steps first).
+2. Replace the runners at once: a 0.43 runner is refused by the upgraded store, and tenants stay pinned until a 0.44 runner runs.
+3. Replace the proxies one by one. Proxies of 0.43 and 0.44 can share the store meanwhile.
+
+There is no way back to 0.43 once the store is upgraded. Details and what was tested: [pin stores](docs/pin-store.md#upgrading).
 
 ## Documentation
 - [Design](docs/design.md)
