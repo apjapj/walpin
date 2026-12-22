@@ -1,7 +1,7 @@
 # The walpin binary on a small base. Build from the repository root:
 #   docker build -f deploy/walpin/Dockerfile -t walpin .
 # CGO is required: the proxy's SQL parser is C.
-FROM golang:1.26-trixie AS build
+FROM golang:1.26.12-trixie AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

@@ -1,5 +1,5 @@
 # Development tools for walpin: Go, a C compiler, git and PostgreSQL clients.
-FROM golang:1.26 AS go
+FROM golang:1.26.12 AS go
 
 FROM postgres:18
 RUN apt-get update \

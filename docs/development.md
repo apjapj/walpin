@@ -16,7 +16,7 @@ dev/run.sh --pgbouncer test/pgbouncer/smoke.sh
 Each run starts two fresh clusters and a third server for the pin store tests and removes them afterwards. The dev
 container gets no Docker socket and publishes no ports. Go caches are kept in
 `.cache/` in the checkout. The first run builds images, which downloads
-`golang:1.26`, `postgres:18` and apt packages.
+`golang:1.26.12`, `postgres:18` and apt packages.
 
 ## On a shared development host
 Nothing needs installing beyond Docker. Containers use their own network, so a
