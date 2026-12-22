@@ -124,6 +124,10 @@ second, three runs each on one host (loadlab `walpin-stall`, 22 December 2026):
 
 ![p99 of each run by version](img/latency-by-version.svg)
 
+One run of each version with the transaction left open, second by second (the recorded counts, not a simulation):
+
+<img src="animation/snapshot.gif" alt="An animation of one recorded run of each version given the same 44,000 writes with a transaction left open on the store server: 0.44 has written all of them after 56 seconds, 0.43 about a quarter, and it needs 173 seconds" width="720">
+
 Not measured with the proxy: more than one busy tenant, rates above 800 a second, a snapshot held for hours.
 
 ## Options

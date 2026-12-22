@@ -205,6 +205,29 @@ are known, so the counts are of those. Without `-blue` and `-green` the reasons 
 or are furthest behind first (`-n 15`), the proxies, and with the PostgreSQL store a line when a session or a
 replication slot keeps its vacuum from working. `-once` prints one reading. Both commands only read.
 
+One reading from a test with four tenants, two proxies and replication stalled for a moment:
+
+```
+walpin 0.44.0   10:46:57
+
+Ramp: 0% of unpinned tenants to green
+Tenants: 4
+  where the ramp wants them: 0 on green, 4 on blue
+  every tenant is where the ramp wants it
+
+Pins: 4, transactions in flight: 11
+TENANT  OWNER  IN FLIGHT  WAITING       LAST WRITE  STATE
+t1      blue   4          523088 bytes  0s ago      transaction in flight
+t4      blue   3          523088 bytes  0s ago      transaction in flight
+t2      blue   3          521936 bytes  0s ago      transaction in flight
+t3      blue   1          522536 bytes  0s ago      transaction in flight
+
+Proxies: 2
+ID                          VERSION  STATE  IN FLIGHT  OLDEST BEGAN
+4BCAHDYQ7OPL52FWKL6K5IIDKY  0.44.0   live   3          0s ago
+SKDJBJ47OY23VLY7LUWOJQIEQD  0.44.0   live   8          0s ago
+```
+
 ## Health checks
 With `-metrics-listen`, both commands also answer:
 

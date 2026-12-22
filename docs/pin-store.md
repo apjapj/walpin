@@ -329,6 +329,8 @@ of up to 128 tenants) and a runner 256. PostgreSQL's default table has room for 
 (`max_locks_per_transaction` 64 times `max_connections` 100). Two tenants whose names hash alike
 share a lock, which only makes a release skip one of them for a pass.
 
+<img src="animation/rotation.gif" alt="An animation: up to 0.43 every write left an old version of its tenant's row, which pile up while a transaction is left open on the store server; from 0.44 three tables take turns, one written while the next is emptied whole" width="720">
+
 **Version 3** takes the transaction off the pin row altogether. Its in-flight record goes into one of three tables
 (`txns_0` to `txns_2`), written for 30 seconds in turn; its end deletes the record and inserts the position reached into one
 of `prog_0` to `prog_2`. The runner empties the table that comes next: it folds the positions into the pins and truncates.
