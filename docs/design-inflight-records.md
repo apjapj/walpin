@@ -86,8 +86,11 @@ This is a model without the interlock, to see what the lock costs, not a design.
 Level for the whole run and a third faster than E with the lock at its best. So what slowed E down was the share lock
 on the pin row.
 
-Not yet measured: this model under a held snapshot. A first run reported 25,299 a second, but the snapshot was not held
-in it (a fault in the rig, corrected; the run is being repeated).
+Under a held snapshot (22 December, the snapshot checked to be held): 20,164 a second without the pin lock and 16,674 with
+the advisory lock of option F, level after the second minute, against 400 to 1,000 for every model that updates the pin row
+per transaction. The advisory lock with the pin still updated per transaction fell to about 500 a second. So the two halves
+of F do different jobs: the lock is about the queue on the pin row, and "no update of the pin per transaction" with rotating
+tables is what makes a held snapshot survivable.
 
 **Option F: E with another interlock.** What the row lock does is keep `Release` from deleting a pin while a `Begin` for
 that tenant is under way (`Release` takes `FOR UPDATE SKIP LOCKED`, which a key-share lock blocks). The same can be had
@@ -104,7 +107,14 @@ to the row, nothing is kept in a multixact, nothing is left for vacuum. Two tena
 - The release-safety model must pass against it, and the rolling upgrade is the two-step one below, with one more
   rule: a store with proxies of both kinds must take both locks until the last old one is gone.
 
-Its cost model (E with the advisory lock, with and without a held snapshot) is queued on the test host.
+Its cost in the model: 24,496 a second on disk and 34,483 in memory, about 4 % below no lock at all. The release-safety
+model passes against it on PostgreSQL 16, 18 and 19 (0 unsafe releases and 0 pins taken from under a transaction in 1.3
+million writes and 149,000 releases), and fails, as it should, with the lock inside the `Begin` statement or with a
+`Release` that takes no lock.
+
+**Built in 0.44.0: the first half**, the advisory locks (store schema version 2, see
+[pin-store.md](pin-store.md#postgresql-version-2-walpin-0440-advisory-locks)). **Not built: the second half**, positions
+in a table of their own and rotating in-flight tables.
 
 ## Options
 
