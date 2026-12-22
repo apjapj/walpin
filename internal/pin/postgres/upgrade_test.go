@@ -55,6 +55,10 @@ func TestUpgrade(t *testing.T) {
 		}
 		return v
 	}
+	// The made-up steps start from version 1.
+	if _, err := c.Exec(ctx, "UPDATE walpin_store.meta SET version = 1"); err != nil {
+		t.Fatal(err)
+	}
 	migs := []migration{
 		{To: 2, Name: "notes table", SQL: "CREATE TABLE walpin_store.notes (id int)"},
 		{To: 3, Name: "notes index", SQL: "CREATE INDEX CONCURRENTLY IF NOT EXISTS notes_id ON walpin_store.notes (id)", NoTx: true},

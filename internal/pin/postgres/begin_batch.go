@@ -98,7 +98,17 @@ func (s *Store) reply(r *beginReq, res beginRes) {
 // beginAlone is one Begin as one statement.
 func (s *Store) beginAlone(ctx context.Context, tenant string, preferred pin.Cluster, now int64) (res beginRes, err error) {
 	err = s.statement(ctx, func(ctx context.Context, q *pgxpool.Conn) error {
-		err := q.QueryRow(ctx, beginEpoch, tenant, string(preferred), string(s.holder), now).
+		// Both statements go in one message and run as one transaction: the
+		// locks first, then the Begin with a snapshot taken after them.
+		var b pgx.Batch
+		b.Queue(lockBegin, []string{tenant}, string(s.holder))
+		b.Queue(beginEpoch, tenant, string(preferred), string(s.holder), now)
+		br := q.SendBatch(ctx, &b)
+		defer br.Close()
+		if _, err := br.Exec(); err != nil {
+			return err
+		}
+		err := br.QueryRow().
 			Scan(&res.condemned, &res.found, &res.owner, &res.drain, &res.until, &res.tok, &res.epoch.System, &res.epoch.Timeline)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errRetry // the pin was released or inserted elsewhere meanwhile
@@ -109,14 +119,14 @@ func (s *Store) beginAlone(ctx context.Context, tenant string, preferred pin.Clu
 }
 
 // beginBatch is beginEpoch for many Begins at once. r has one row per call.
-// Each tenant's pin is created if missing, read with a key-share lock, and every
+// Each tenant's pin is created if missing, read (lockBegin ran before), and every
 // call for a tenant that is not draining gets its own record; which record goes
 // to which call of the same tenant does not matter. The result has one row per
 // tenant, with the numbers of the records made.
 const beginBatch = `WITH r AS (
   SELECT * FROM unnest($1::text[], $2::text[]) AS t(tenant, preferred)
 ), c AS (
-  SELECT condemned FROM walpin_store.holders WHERE id = $3 FOR KEY SHARE
+  SELECT condemned FROM walpin_store.holders WHERE id = $3
 ), i AS (
   INSERT INTO walpin_store.pins (tenant, owner)
   SELECT DISTINCT ON (tenant) tenant, preferred FROM r
@@ -125,7 +135,7 @@ const beginBatch = `WITH r AS (
   RETURNING tenant, owner, drain_id, drain_until
 ), e AS (
   SELECT tenant, owner, drain_id, drain_until FROM walpin_store.pins
-  WHERE tenant IN (SELECT tenant FROM r) ORDER BY tenant FOR KEY SHARE
+  WHERE tenant IN (SELECT tenant FROM r)
 ), p AS (
   SELECT * FROM i UNION ALL SELECT * FROM e
 ), n AS (
@@ -171,7 +181,15 @@ func (s *Store) flushBegins(all []*beginReq) {
 	var rows map[string]*row
 	err := s.statement(context.Background(), func(ctx context.Context, q *pgxpool.Conn) error {
 		rows = map[string]*row{}
-		rs, err := q.Query(ctx, beginBatch, tenants, pref, string(s.holder), now)
+		var b pgx.Batch
+		b.Queue(lockBegin, tenants, string(s.holder))
+		b.Queue(beginBatch, tenants, pref, string(s.holder), now)
+		br := q.SendBatch(ctx, &b)
+		defer br.Close()
+		if _, err := br.Exec(); err != nil {
+			return err
+		}
+		rs, err := br.Query()
 		if err != nil {
 			return err
 		}

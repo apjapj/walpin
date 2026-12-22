@@ -14,9 +14,11 @@ import (
 // Rules for writing one, so that proxies of two walpin versions can share a
 // store while they are being replaced:
 //
-//   - Only add: new tables, new columns with defaults, new indexes. The version
-//     of walpin before must keep working on the upgraded schema, because the
-//     store is upgraded first and the proxies after.
+//   - Only add: new tables, new columns with defaults, new indexes. The proxies
+//     of the walpin version before must keep working on the upgraded schema,
+//     because the store is upgraded first and the proxies after. (Version 2
+//     drops a constraint, which the older proxies do not rely on, and stops
+//     the older runner on purpose.)
 //   - Removing or renaming waits for a later version: first ship code that no
 //     longer uses the thing, then drop it.
 //   - One transaction per migration; anything that cannot run in a transaction
@@ -31,10 +33,22 @@ type migration struct {
 	NoTx bool
 }
 
-// migrations lists every step from version 1 on, in order. It is empty: version
-// 1 is the only schema so far. The first schema change adds its step here and
-// raises schemaVersion.
-var migrations = []migration{}
+// migrations lists every step from version 1 on, in order.
+var migrations = []migration{{
+	To:   2,
+	Name: "advisory locks instead of row locks between Begin and Release",
+	// The foreign key goes because checking it takes the row lock this version
+	// does away with. Proxies of 0.43 keep working: their Begin locks the pin
+	// itself. A runner of 0.43 is refused by the guard, see interlock.go.
+	// Dropping the key needs both tables for an instant; rather than queue
+	// behind a long transaction with every Begin behind it, give up and say so.
+	SQL: `SET LOCAL lock_timeout = '5s';
+DO $$ DECLARE r record; BEGIN
+	FOR r IN SELECT conname FROM pg_constraint WHERE contype = 'f' AND conrelid = 'walpin_store.txns'::regclass LOOP
+		EXECUTE format('ALTER TABLE walpin_store.txns DROP CONSTRAINT %I', r.conname);
+	END LOOP;
+END $$;` + interlockGuard,
+}}
 
 // ErrStoreNewer means the store's schema is from a later walpin.
 var ErrStoreNewer = errors.New("the pin store's schema is newer than this walpin")

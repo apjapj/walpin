@@ -4,12 +4,16 @@
 //
 // Transactions run at READ COMMITTED and rely on row locks:
 //
-//   - Begin takes FOR KEY SHARE on the pin, so Begins for one tenant run side by
-//     side and a Complete does not block them.
-//   - Whatever drops a pin or starts a drain takes FOR UPDATE first, and only
-//     then looks for in-flight records, in a later statement that sees every
-//     Begin it waited for.
-//   - Begin takes FOR KEY SHARE on its holder and Condemn takes FOR UPDATE, so a
+//   - Begin takes two shared advisory locks for its transaction, one on its
+//     holder and one on the tenant, in a statement of its own before it reads
+//     the pin. Begins run side by side and write nothing to the rows they
+//     depend on (see interlock.go).
+//   - Whatever drops a pin or starts a drain takes the tenant's exclusive
+//     advisory lock and FOR UPDATE on the pin first, and only then looks for
+//     in-flight records, in a later statement that sees every Begin it waited
+//     for. The row lock is for proxies of walpin 0.43, whose Begin takes FOR
+//     KEY SHARE on the pin instead.
+//   - Condemn takes the holder's exclusive advisory lock and FOR UPDATE, so a
 //     reaper sees every record of a holder it condemned.
 //
 // Locks are taken on holders before pins, and on pins before txns.
@@ -33,7 +37,7 @@ import (
 )
 
 const (
-	schemaVersion = 1
+	schemaVersion = 2
 	drainPoll     = 10 * time.Millisecond
 	maxAttempts   = 5
 	// defaultPoolSize is the least number of store connections, unless the
@@ -75,7 +79,7 @@ CREATE TABLE walpin_store.pins (
 );
 CREATE TABLE walpin_store.txns (
 	id      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-	tenant  text NOT NULL REFERENCES walpin_store.pins (tenant),
+	tenant  text NOT NULL,
 	holder  text NOT NULL,
 	started bigint NOT NULL
 );
@@ -87,7 +91,7 @@ CREATE TABLE walpin_store.holders (
 	condemned boolean NOT NULL DEFAULT false,
 	reaped    boolean NOT NULL DEFAULT false
 );
-`
+` + interlockGuard
 
 // Store is a PostgreSQL-backed pin.Store. Times come from the caller's clock,
 // so hosts sharing a store need synchronised clocks.
@@ -315,20 +319,21 @@ func (s *Store) Begin(ctx context.Context, tenant string, preferred pin.Cluster)
 }
 
 // beginEpoch, in one statement: refuse a condemned holder, create the pin if
-// there is none, read it with a key-share lock (so StartDrain cannot take FOR
-// UPDATE meanwhile), and record the transaction unless a drain is set. The
+// there is none, read it, and record the transaction unless a drain is set.
+// The statement before it in the same transaction (lockBegin) has taken the
+// shared locks, so no drain can start and no pin be released meanwhile. The
 // pin's row comes from the insert's RETURNING if this statement created it, or
 // from the locking read if it was there before. No row means it changed under
 // this statement; the caller tries again.
 const beginEpoch = `WITH c AS (
-  SELECT condemned FROM walpin_store.holders WHERE id = $3 FOR KEY SHARE
+  SELECT condemned FROM walpin_store.holders WHERE id = $3
 ), i AS (
   INSERT INTO walpin_store.pins (tenant, owner)
   SELECT $1, $2 WHERE NOT coalesce((SELECT condemned FROM c), false)
   ON CONFLICT (tenant) DO NOTHING
   RETURNING owner, drain_id, drain_until
 ), e AS (
-  SELECT owner, drain_id, drain_until FROM walpin_store.pins WHERE tenant = $1 FOR KEY SHARE
+  SELECT owner, drain_id, drain_until FROM walpin_store.pins WHERE tenant = $1
 ), p AS (
   SELECT * FROM i UNION ALL SELECT * FROM e
 ), n AS (
@@ -493,6 +498,18 @@ func (s *Store) Release(ctx context.Context, owner pin.Cluster, confirmed pin.LS
 			n = 0
 			return err
 		}
+		// And the tenants no Begin is under way for. One that is, is skipped.
+		rows, err = tx.Query(ctx, tryPins, locked)
+		if err != nil {
+			return err
+		}
+		if locked, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || len(locked) == 0 {
+			n = 0
+			return err
+		}
+		if _, err := tx.Exec(ctx, mayDrop); err != nil {
+			return err
+		}
 		// Checked again: this statement sees transactions that began while the
 		// first one was running.
 		tag, err := tx.Exec(ctx, "DELETE FROM walpin_store.pins WHERE "+where+" AND tenant = ANY($5)", append(args, locked)...)
@@ -505,8 +522,12 @@ func (s *Store) Release(ctx context.Context, owner pin.Cluster, confirmed pin.LS
 	return n, nil
 }
 
-// lockPin takes FOR UPDATE on a tenant's pin, if it has one.
+// lockPin waits for the Begins under way for a tenant and takes FOR UPDATE on
+// its pin, if it has one.
 func lockPin(ctx context.Context, tx pgx.Tx, tenant string) (owner pin.Cluster, drain, until int64, ok bool, err error) {
+	if _, err := tx.Exec(ctx, lockPinExclusive, tenant); err != nil {
+		return "", 0, 0, false, err
+	}
 	err = tx.QueryRow(ctx, "SELECT owner, drain_id, drain_until FROM walpin_store.pins WHERE tenant = $1 FOR UPDATE",
 		tenant).Scan(&owner, &drain, &until)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -550,6 +571,9 @@ func (s *Store) FinishDrain(ctx context.Context, tenant string, id pin.DrainID, 
 	err = s.write(ctx, func(tx pgx.Tx) error {
 		done = false
 		if _, _, _, ok, err := lockPin(ctx, tx, tenant); err != nil || !ok {
+			return err
+		}
+		if _, err := tx.Exec(ctx, mayDrop); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, "DELETE FROM walpin_store.pins WHERE tenant = $1 AND drain_id = $2 AND drain_until > $3 AND lsn <= $4 AND "+idle,
@@ -598,6 +622,14 @@ func (s *Store) Condemn(ctx context.Context) (out []pin.HolderID, err error) {
 		}
 		expired, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
+			return err
+		}
+		// Wait for the Begins these holders have under way: the next ones see
+		// the holder condemned.
+		if _, err := tx.Exec(ctx, lockHoldersExclusive, expired); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, mayDrop); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, "UPDATE walpin_store.holders SET condemned = true WHERE id = ANY($1)", expired); err != nil {
