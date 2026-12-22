@@ -332,13 +332,13 @@ func TestCompleteWithUnknownTokenChangesNothing(t *testing.T) {
 		t.Fatalf("Complete with a wrong token = %v", err)
 	}
 	var lsn int64
-	if err := s.pool.QueryRow(ctx, "SELECT lsn FROM walpin_store.pins WHERE tenant = 'acme'").Scan(&lsn); err != nil || lsn != 0 {
+	if err := s.pool.QueryRow(ctx, "SELECT lsn FROM walpin_store.pins_now WHERE tenant = 'acme'").Scan(&lsn); err != nil || lsn != 0 {
 		t.Fatalf("lsn = %d, %v; want 0", lsn, err)
 	}
 	if err := s.Complete(ctx, "acme", tok, 77); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.pool.QueryRow(ctx, "SELECT lsn FROM walpin_store.pins WHERE tenant = 'acme'").Scan(&lsn); err != nil || lsn != 77 {
+	if err := s.pool.QueryRow(ctx, "SELECT lsn FROM walpin_store.pins_now WHERE tenant = 'acme'").Scan(&lsn); err != nil || lsn != 77 {
 		t.Fatalf("lsn = %d, %v; want 77", lsn, err)
 	}
 	if err := s.Complete(ctx, "acme", tok, 99); !errors.Is(err, pin.ErrUnknownToken) {
@@ -399,12 +399,12 @@ func TestBatchedCompletes(t *testing.T) {
 	}
 	for _, tn := range tenants {
 		var lsn int64
-		if err := s.pool.QueryRow(ctx, "SELECT lsn FROM walpin_store.pins WHERE tenant = $1", tn).Scan(&lsn); err != nil || lsn != 1000*perTenant+1 {
+		if err := s.pool.QueryRow(ctx, "SELECT lsn FROM walpin_store.pins_now WHERE tenant = $1", tn).Scan(&lsn); err != nil || lsn != 1000*perTenant+1 {
 			t.Fatalf("%s: lsn = %d, %v; want %d", tn, lsn, err, 1000*perTenant+1)
 		}
 	}
 	var left int
-	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM walpin_store.txns").Scan(&left); err != nil || left != 0 {
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM walpin_store.inflight").Scan(&left); err != nil || left != 0 {
 		t.Fatalf("%d records left, %v", left, err)
 	}
 	// Used twice and never issued, at the same moment as good ones.
@@ -430,7 +430,7 @@ func TestBatchedCompletes(t *testing.T) {
 		t.Fatalf("%d unknown tokens, want 2", unknown)
 	}
 	var c int64
-	if err := s.pool.QueryRow(ctx, "SELECT lsn FROM walpin_store.pins WHERE tenant = 'c'").Scan(&c); err != nil || c != 1000*perTenant+1 {
+	if err := s.pool.QueryRow(ctx, "SELECT lsn FROM walpin_store.pins_now WHERE tenant = 'c'").Scan(&c); err != nil || c != 1000*perTenant+1 {
 		t.Fatalf("pin c moved to %d, %v", c, err)
 	}
 }
@@ -513,8 +513,10 @@ func BenchmarkManyTenants(b *testing.B) {
 						b.Fatal(err)
 					}
 					if _, err := c.Exec(ctx, "CREATE FUNCTION walpin_store.slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep("+ms+"/1000.0); RETURN NULL; END $$;"+
-						"CREATE TRIGGER slow_i AFTER INSERT ON walpin_store.txns FOR EACH STATEMENT EXECUTE FUNCTION walpin_store.slow();"+
-						"CREATE TRIGGER slow_d AFTER DELETE ON walpin_store.txns FOR EACH STATEMENT EXECUTE FUNCTION walpin_store.slow()"); err != nil {
+						"DO $$ BEGIN FOR n IN 0..2 LOOP"+
+						" EXECUTE format('CREATE TRIGGER slow_i AFTER INSERT ON walpin_store.txns_%s FOR EACH STATEMENT EXECUTE FUNCTION walpin_store.slow()', n);"+
+						" EXECUTE format('CREATE TRIGGER slow_d AFTER DELETE ON walpin_store.txns_%s FOR EACH STATEMENT EXECUTE FUNCTION walpin_store.slow()', n);"+
+						" END LOOP; END $$"); err != nil {
 						b.Fatal(err)
 					}
 					c.Close(ctx)
@@ -581,7 +583,7 @@ func TestBatchedBegins(t *testing.T) {
 		seen[g.tok] = true
 	}
 	var recs, pins int
-	if err := s.pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM walpin_store.txns), (SELECT count(*) FROM walpin_store.pins)").Scan(&recs, &pins); err != nil || recs != n || pins != 7 {
+	if err := s.pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM walpin_store.inflight), (SELECT count(*) FROM walpin_store.pins)").Scan(&recs, &pins); err != nil || recs != n || pins != 7 {
 		t.Fatalf("%d records, %d pins, %v; want %d and 7", recs, pins, err, n)
 	}
 	t.Logf("%d Begins in %d batches, %d of them with more than one call", s.begins.calls.Load(), s.begins.batches.Load(), s.begins.multi.Load())
@@ -658,7 +660,7 @@ func TestBatchedBeginsFenced(t *testing.T) {
 		}
 	}
 	var recs int
-	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM walpin_store.txns").Scan(&recs); err != nil || recs != 0 {
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM walpin_store.inflight").Scan(&recs); err != nil || recs != 0 {
 		t.Fatalf("%d records, %v", recs, err)
 	}
 }
@@ -706,7 +708,7 @@ func TestCancelledQueuedBeginLeavesNoRecord(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		var left int
-		if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM walpin_store.txns").Scan(&left); err != nil {
+		if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM walpin_store.inflight").Scan(&left); err != nil {
 			t.Fatal(err)
 		}
 		if left == 0 {
@@ -825,7 +827,7 @@ func TestBatchesReleaseAndDrainsTogether(t *testing.T) {
 	default:
 	}
 	var left int
-	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM walpin_store.txns").Scan(&left); err != nil || left != 0 {
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM walpin_store.inflight").Scan(&left); err != nil || left != 0 {
 		t.Fatalf("%d records left, %v", left, err)
 	}
 	t.Logf("%d transactions, %d pins released, %d drained; deadlocks broken and retried: proxy %d, runner %d; Begin batches %d (%d with several calls), Complete batches %d (%d)",
@@ -859,7 +861,7 @@ func TestBatchedReadsAndWrites(t *testing.T) {
 	// One write first, so that "readonly" and "both" have a pin to keep.
 	type state struct{ lsn, lastWrite int64 }
 	pinOf := func(tenant string) (p state) {
-		if err := s.pool.QueryRow(ctx, "SELECT lsn, last_write FROM walpin_store.pins WHERE tenant = $1", tenant).Scan(&p.lsn, &p.lastWrite); err != nil {
+		if err := s.pool.QueryRow(ctx, "SELECT lsn, last_write FROM walpin_store.pins_now WHERE tenant = $1", tenant).Scan(&p.lsn, &p.lastWrite); err != nil {
 			t.Fatal(err)
 		}
 		return p
@@ -894,7 +896,7 @@ func TestBatchedReadsAndWrites(t *testing.T) {
 		t.Fatalf("written: lsn %d, want %d", got.lsn, 1000+n-1)
 	}
 	var left int
-	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM walpin_store.txns").Scan(&left); err != nil || left != 0 {
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM walpin_store.inflight").Scan(&left); err != nil || left != 0 {
 		t.Fatalf("%d records left, %v", left, err)
 	}
 	// A read token used twice, and one never issued.

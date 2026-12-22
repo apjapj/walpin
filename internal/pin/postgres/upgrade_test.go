@@ -87,6 +87,9 @@ func TestUpgrade(t *testing.T) {
 		t.Fatalf("newer store: %v", err)
 	}
 	// This walpin on a store that a later one upgraded: refused at Open, by name.
+	if _, err := c.Exec(ctx, "UPDATE walpin_store.meta SET version = $1", schemaVersion+1); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Open(ctx, dsn, 0, nil); !errors.Is(err, ErrStoreNewer) {
 		t.Fatalf("Open on a newer store: %v", err)
 	}

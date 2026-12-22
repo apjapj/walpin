@@ -173,7 +173,7 @@ func TestUpgradeFromVersion1(t *testing.T) {
 		t.Fatalf("Open before the upgrade: %v", err)
 	}
 	from, steps, err := Upgrade(ctx, dsn, false)
-	if err != nil || from != 1 || len(steps) != 1 || steps[0].To != 2 {
+	if err != nil || from != 1 || len(steps) != 2 || steps[0].To != 2 || steps[1].To != 3 {
 		t.Fatalf("upgrade: from %d steps %v err %v", from, steps, err)
 	}
 	var fks, triggers int

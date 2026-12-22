@@ -48,6 +48,10 @@ DO $$ DECLARE r record; BEGIN
 		EXECUTE format('ALTER TABLE walpin_store.txns DROP CONSTRAINT %I', r.conname);
 	END LOOP;
 END $$;` + interlockGuard,
+}, {
+	To:   3,
+	Name: "in-flight records and positions in rotating tables; a transaction no longer updates its pin",
+	SQL:  partsSchema,
 }}
 
 // ErrStoreNewer means the store's schema is from a later walpin.

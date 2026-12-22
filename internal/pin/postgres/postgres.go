@@ -37,7 +37,7 @@ import (
 )
 
 const (
-	schemaVersion = 2
+	schemaVersion = 3
 	drainPoll     = 10 * time.Millisecond
 	maxAttempts   = 5
 	// defaultPoolSize is the least number of store connections, unless the
@@ -66,7 +66,7 @@ func WithTimeout(d time.Duration) Option {
 	}
 }
 
-const schema = `
+var schema = `
 CREATE SCHEMA walpin_store;
 CREATE TABLE walpin_store.meta (version integer NOT NULL);
 CREATE TABLE walpin_store.pins (
@@ -91,7 +91,7 @@ CREATE TABLE walpin_store.holders (
 	condemned boolean NOT NULL DEFAULT false,
 	reaped    boolean NOT NULL DEFAULT false
 );
-` + interlockGuard
+` + interlockGuard + partsSchema
 
 // Store is a PostgreSQL-backed pin.Store. Times come from the caller's clock,
 // so hosts sharing a store need synchronised clocks.
@@ -114,10 +114,13 @@ type Store struct {
 	wall      func() time.Time // this host's clock; tests move it
 	clock     clock
 	// victims counts the times the server rolled a call back to break a deadlock and it was run again.
-	victims   atomic.Int64
-	completes *queue[completeReq]
-	begins    *queue[beginReq]
-	calls     callStats
+	victims atomic.Int64
+	// rotated is when this store last looked for a table to empty, rotateOK when one
+	// last went well (both this host's clock, nanoseconds), rotateFails how often not.
+	rotated, rotateOK, rotateFails atomic.Int64
+	completes                      *queue[completeReq]
+	begins                         *queue[beginReq]
+	calls                          callStats
 }
 
 var (
@@ -325,7 +328,7 @@ func (s *Store) Begin(ctx context.Context, tenant string, preferred pin.Cluster)
 // pin's row comes from the insert's RETURNING if this statement created it, or
 // from the locking read if it was there before. No row means it changed under
 // this statement; the caller tries again.
-const beginEpoch = `WITH c AS (
+const beginEpochSQL = `WITH c AS (
   SELECT condemned FROM walpin_store.holders WHERE id = $3
 ), i AS (
   INSERT INTO walpin_store.pins (tenant, owner)
@@ -402,7 +405,11 @@ func (s *Store) BeginEpoch(ctx context.Context, tenant string, preferred pin.Clu
 // deleteTxn matches the holder too: after a failover another proxy's record on
 // the new server can have the same number.
 func deleteTxn(ctx context.Context, q *pgxpool.Conn, holder pin.HolderID, tenant string, t pin.Token) error {
-	tag, err := q.Exec(ctx, "DELETE FROM walpin_store.txns WHERE id = $1 AND tenant = $2 AND holder = $3", int64(t), tenant, string(holder))
+	id, part, ok := untoken(int64(t))
+	if !ok {
+		return pin.ErrUnknownToken
+	}
+	tag, err := q.Exec(ctx, fmt.Sprintf("DELETE FROM walpin_store.txns_%d WHERE id = $1 AND tenant = $2 AND holder = $3", part), id, tenant, string(holder))
 	if err != nil {
 		return err
 	}
@@ -436,8 +443,12 @@ func (s *Store) completeOne(ctx context.Context, r *completeReq) error {
 		if r.read {
 			return deleteTxn(ctx, q, s.holder, r.tenant, pin.Token(r.id))
 		}
+		id, part, ok := untoken(r.id)
+		if !ok {
+			return pin.ErrUnknownToken
+		}
 		var deleted bool
-		if err := q.QueryRow(ctx, complete, r.id, r.tenant, string(s.holder), r.lsn, r.now).Scan(&deleted); err != nil {
+		if err := q.QueryRow(ctx, completeSQL(part, partAt(r.now)), id, r.tenant, string(s.holder), r.lsn, r.now).Scan(&deleted); err != nil {
 			return err
 		}
 		if !deleted {
@@ -446,17 +457,6 @@ func (s *Store) completeOne(ctx context.Context, r *completeReq) error {
 		return nil
 	})
 }
-
-// complete, in one statement: delete the transaction's record and, only if it
-// was there, advance the pin. An unknown token changes nothing. The holder is
-// matched too, as in deleteTxn.
-const complete = `WITH d AS (
-  DELETE FROM walpin_store.txns WHERE id = $1 AND tenant = $2 AND holder = $3 RETURNING 1
-), u AS (
-  UPDATE walpin_store.pins SET lsn = greatest(lsn, $4), last_write = $5
-  WHERE tenant = $2 AND EXISTS (SELECT 1 FROM d)
-)
-SELECT EXISTS (SELECT 1 FROM d)`
 
 // CompleteRead implements pin.Store.
 func (s *Store) CompleteRead(ctx context.Context, tenant string, t pin.Token) error {
@@ -475,8 +475,6 @@ func (s *Store) exec(ctx context.Context, query string, args ...any) (n int64, e
 	return n, nil
 }
 
-const idle = "NOT EXISTS (SELECT 1 FROM walpin_store.txns t WHERE t.tenant = pins.tenant)"
-
 // Release implements pin.Store. It works through the pins in tenant order, a
 // chunk per transaction, so that it never holds more than releaseChunk
 // advisory locks; a chunk that fails leaves the ones before it released.
@@ -485,6 +483,7 @@ func (s *Store) Release(ctx context.Context, owner pin.Cluster, confirmed pin.LS
 	if err != nil {
 		return 0, err
 	}
+	s.rotate(ctx)
 	after, more := "", true
 	for more {
 		var got int
@@ -492,7 +491,7 @@ func (s *Store) Release(ctx context.Context, owner pin.Cluster, confirmed pin.LS
 		err = s.write(ctx, func(tx pgx.Tx) error {
 			got, more = 0, false
 			now := s.now()
-			where := "owner = $1 AND lsn <= $2 AND last_write <= $3 AND (drain_id = 0 OR drain_until <= $4) AND " + idle
+			where := "owner = $1 AND lsn <= $2 AND last_write <= $3 AND (drain_id = 0 OR drain_until <= $4) AND " + idle + " AND " + noneAhead
 			args := []any{string(owner), v, now.Add(-s.minHold).UnixNano(), now.UnixNano()}
 			// A pin someone is using is skipped: it is not releasable anyway.
 			rows, err := tx.Query(ctx, "SELECT tenant FROM walpin_store.pins WHERE "+where+
@@ -584,7 +583,7 @@ func (s *Store) FinishDrain(ctx context.Context, tenant string, id pin.DrainID, 
 		if _, err := tx.Exec(ctx, mayDrop); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, "DELETE FROM walpin_store.pins WHERE tenant = $1 AND drain_id = $2 AND drain_until > $3 AND lsn <= $4 AND "+idle,
+		tag, err := tx.Exec(ctx, "DELETE FROM walpin_store.pins WHERE tenant = $1 AND drain_id = $2 AND drain_until > $3 AND lsn <= $4 AND "+idle+" AND "+noneAheadOf4,
 			tenant, int64(id), s.now().UnixNano(), v)
 		done = tag.RowsAffected() == 1
 		return err
@@ -673,7 +672,7 @@ func (s *Store) Reap(ctx context.Context, holder pin.HolderID, at map[pin.Cluste
 			Owner  pin.Cluster
 		}
 		rows, err := tx.Query(ctx, "SELECT p.tenant, p.owner FROM walpin_store.pins p WHERE p.tenant IN"+
-			" (SELECT tenant FROM walpin_store.txns WHERE holder = $1) ORDER BY p.tenant FOR UPDATE", string(holder))
+			" (SELECT tenant FROM walpin_store.inflight WHERE holder = $1) ORDER BY p.tenant FOR UPDATE", string(holder))
 		if err != nil {
 			return err
 		}
@@ -694,11 +693,13 @@ func (s *Store) Reap(ctx context.Context, holder pin.HolderID, at map[pin.Cluste
 				return err
 			}
 		}
-		tag, err := tx.Exec(ctx, "DELETE FROM walpin_store.txns WHERE holder = $1", string(holder))
-		if err != nil {
-			return err
+		for _, table := range []string{"txns", "txns_0", "txns_1", "txns_2"} {
+			tag, err := tx.Exec(ctx, "DELETE FROM walpin_store."+table+" WHERE holder = $1", string(holder))
+			if err != nil {
+				return err
+			}
+			n += int(tag.RowsAffected())
 		}
-		n = int(tag.RowsAffected())
 		_, err = tx.Exec(ctx, "UPDATE walpin_store.holders SET reaped = true WHERE id = $1", string(holder))
 		return err
 	})
@@ -716,7 +717,7 @@ func (s *Store) Snapshot(ctx context.Context) (snap pin.Snapshot, err error) {
 	err = pgx.BeginTxFunc(ctx, s.pool, opts, func(tx pgx.Tx) error {
 		now := s.now().UnixNano()
 		rows, err := tx.Query(ctx, `SELECT p.tenant, p.owner, p.lsn, p.last_write, p.drain_id, p.drain_until,
-			(SELECT count(*) FROM walpin_store.txns t WHERE t.tenant = p.tenant) FROM walpin_store.pins p ORDER BY p.tenant`)
+			(SELECT count(*) FROM walpin_store.inflight t WHERE t.tenant = p.tenant) FROM walpin_store.pins_now p ORDER BY p.tenant`)
 		if err != nil {
 			return err
 		}
@@ -737,8 +738,8 @@ func (s *Store) Snapshot(ctx context.Context) (snap pin.Snapshot, err error) {
 			return err
 		}
 		rows, err = tx.Query(ctx, `SELECT h.id, h.until, h.condemned, h.reaped,
-			(SELECT count(*) FROM walpin_store.txns t WHERE t.holder = h.id),
-			(SELECT coalesce(min(started), 0) FROM walpin_store.txns t WHERE t.holder = h.id) FROM walpin_store.holders h ORDER BY h.until DESC`)
+			(SELECT count(*) FROM walpin_store.inflight t WHERE t.holder = h.id),
+			(SELECT coalesce(min(started), 0) FROM walpin_store.inflight t WHERE t.holder = h.id) FROM walpin_store.holders h ORDER BY h.until DESC`)
 		if err != nil {
 			return err
 		}

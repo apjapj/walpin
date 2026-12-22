@@ -6,7 +6,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/apjapj/walpin/internal/pin"
@@ -358,25 +357,6 @@ type completeReq struct {
 	done chan error
 }
 
-// completeBatch deletes the records and advances each tenant's pin once, to the
-// highest position among its records that were there. It returns the ids it
-// deleted. Each batch is one transaction, so a transaction's record is deleted
-// and its pin advanced together, as with a single Complete: Release and
-// FinishDrain never see one without the other. The pins are locked first, in
-// tenant order, as Release does, so two batches and a Release cannot wait for
-// each other.
-const completeBatch = `WITH b AS (
-  SELECT * FROM unnest($1::bigint[], $2::text[], $3::bigint[], $6::boolean[]) AS t(id, tenant, lsn, write)
-), d AS (
-  DELETE FROM walpin_store.txns x USING b
-  WHERE x.id = b.id AND x.tenant = b.tenant AND x.holder = $4 RETURNING x.id, x.tenant
-), m AS (
-  SELECT b.tenant, max(b.lsn) AS lsn FROM b JOIN d ON d.id = b.id AND d.tenant = b.tenant WHERE b.write GROUP BY b.tenant
-), u AS (
-  UPDATE walpin_store.pins p SET lsn = greatest(p.lsn, m.lsn), last_write = $5 FROM m WHERE p.tenant = m.tenant
-)
-SELECT id FROM d`
-
 func (s *Store) flushCompletes(reqs []*completeReq) {
 	if len(reqs) == 1 {
 		// One call: the single statement, one round trip.
@@ -387,42 +367,41 @@ func (s *Store) flushCompletes(reqs []*completeReq) {
 	tenants := make([]string, len(reqs))
 	lsns := make([]int64, len(reqs))
 	writes := make([]bool, len(reqs))
-	// Only the pins that a write will advance are locked: a read leaves its
-	// pin alone, as CompleteRead does.
-	written := []string{}
+	partOf := make([]int32, len(reqs))
+	var used [parts]bool
 	var now int64
 	for i, r := range reqs {
-		ids[i], tenants[i], lsns[i], writes[i] = r.id, r.tenant, r.lsn, !r.read
-		if !r.read {
-			written = append(written, r.tenant)
-			now = max(now, r.now)
+		id, part, ok := untoken(r.id)
+		if !ok {
+			part = -1 // matches no table: the call is told its token is unknown
+		} else {
+			used[part] = true
 		}
+		ids[i], partOf[i], tenants[i], lsns[i], writes[i] = id, int32(part), r.tenant, r.lsn, !r.read
+		now = max(now, r.now)
+	}
+	if used == [parts]bool{} {
+		used[0] = true
 	}
 	deleted := map[int64]bool{}
-	// Both statements go in one message and run as one transaction: one round
-	// trip, as for a single Complete.
+	// One statement and one round trip: the records go and the positions are
+	// recorded together, as for a single Complete.
 	err := s.statement(context.Background(), func(ctx context.Context, q *pgxpool.Conn) error {
 		clear(deleted)
-		var b pgx.Batch
-		b.Queue("SELECT 1 FROM walpin_store.pins WHERE tenant = ANY($1) ORDER BY tenant FOR NO KEY UPDATE", written)
-		b.Queue(completeBatch, ids, tenants, lsns, string(s.holder), now, writes)
-		br := q.SendBatch(ctx, &b)
-		defer br.Close()
-		if _, err := br.Exec(); err != nil {
-			return err
-		}
-		rows, err := br.Query()
+		rows, err := q.Query(ctx, completeBatchSQL(used, partAt(now)), ids, tenants, lsns, string(s.holder), now, writes, partOf)
 		if err != nil {
 			return err
 		}
-		got, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-		if err != nil {
-			return err
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			var part int
+			if err := rows.Scan(&id, &part); err != nil {
+				return err
+			}
+			deleted[token(id, part)] = true
 		}
-		for _, id := range got {
-			deleted[id] = true
-		}
-		return br.Close()
+		return rows.Err()
 	})
 	for _, r := range reqs {
 		switch {

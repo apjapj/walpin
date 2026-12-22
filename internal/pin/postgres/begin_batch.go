@@ -95,6 +95,11 @@ func (s *Store) reply(r *beginReq, res beginRes) {
 	}
 }
 
+var (
+	beginEpoch = perPart(beginEpochSQL)
+	beginBatch = perPart(beginBatchSQL)
+)
+
 // beginAlone is one Begin as one statement.
 func (s *Store) beginAlone(ctx context.Context, tenant string, preferred pin.Cluster, now int64) (res beginRes, err error) {
 	err = s.statement(ctx, func(ctx context.Context, q *pgxpool.Conn) error {
@@ -102,7 +107,8 @@ func (s *Store) beginAlone(ctx context.Context, tenant string, preferred pin.Clu
 		// locks first, then the Begin with a snapshot taken after them.
 		var b pgx.Batch
 		b.Queue(lockBegin, []string{tenant}, string(s.holder))
-		b.Queue(beginEpoch, tenant, string(preferred), string(s.holder), now)
+		part := partAt(now)
+		b.Queue(beginEpoch[part], tenant, string(preferred), string(s.holder), now)
 		br := q.SendBatch(ctx, &b)
 		defer br.Close()
 		if _, err := br.Exec(); err != nil {
@@ -112,6 +118,10 @@ func (s *Store) beginAlone(ctx context.Context, tenant string, preferred pin.Clu
 			Scan(&res.condemned, &res.found, &res.owner, &res.drain, &res.until, &res.tok, &res.epoch.System, &res.epoch.Timeline)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errRetry // the pin was released or inserted elsewhere meanwhile
+		}
+		if err == nil && res.tok != nil {
+			t := token(*res.tok, part)
+			res.tok = &t
 		}
 		return err
 	})
@@ -123,7 +133,7 @@ func (s *Store) beginAlone(ctx context.Context, tenant string, preferred pin.Clu
 // call for a tenant that is not draining gets its own record; which record goes
 // to which call of the same tenant does not matter. The result has one row per
 // tenant, with the numbers of the records made.
-const beginBatch = `WITH r AS (
+const beginBatchSQL = `WITH r AS (
   SELECT * FROM unnest($1::text[], $2::text[]) AS t(tenant, preferred)
 ), c AS (
   SELECT condemned FROM walpin_store.holders WHERE id = $3
@@ -179,11 +189,13 @@ func (s *Store) flushBegins(all []*beginReq) {
 		ids []int64
 	}
 	var rows map[string]*row
+	var part int
 	err := s.statement(context.Background(), func(ctx context.Context, q *pgxpool.Conn) error {
 		rows = map[string]*row{}
 		var b pgx.Batch
 		b.Queue(lockBegin, tenants, string(s.holder))
-		b.Queue(beginBatch, tenants, pref, string(s.holder), now)
+		part = partAt(now)
+		b.Queue(beginBatch[part], tenants, pref, string(s.holder), now)
 		br := q.SendBatch(ctx, &b)
 		defer br.Close()
 		if _, err := br.Exec(); err != nil {
@@ -217,7 +229,7 @@ func (s *Store) flushBegins(all []*beginReq) {
 		}
 		res := x.res
 		if len(x.ids) > 0 {
-			id := x.ids[0]
+			id := token(x.ids[0], part)
 			x.ids = x.ids[1:]
 			res.tok = &id
 		}
