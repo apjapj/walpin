@@ -54,68 +54,122 @@ def session(f, on, label="a transaction left open on the store server"):
 
 
 def latency(f, ms):
-    t = f"{ms:.0f} ms" if ms < 1000 else f"{ms / 1000:.0f} s"
-    f.text(820, 470, "slowest writes wait", 16, fill=MUTED)
-    f.text(820, 500, t, 30, True, fill=RED if ms > 100 else GREEN)
+    t = f"{ms:.0f} ms" if ms < 1000 else "2 minutes"
+    f.text(815, 462, "the slowest writes wait", 15, fill=MUTED)
+    f.text(815, 494, t, 30, True, fill=RED if ms > 100 else GREEN)
 
 
-def before(i, n):
-    """Scene 1. i of n: the first third with vacuum at work, then a long transaction."""
+def note(f, step, lines):
+    """The explanation for what is on screen: a numbered step and one or two plain sentences."""
+    f.rect((60, 438, 700, 520), fill=WHITE, outline=GREY, width=2, r=12)
+    f.dot(92, 479, 17, INK)
+    f.text(92, 479, str(step), 19, True, fill=WHITE)
+    ys = [479] if len(lines) == 1 else [466, 492]
+    for y, t in zip(ys, lines):
+        f.text(122, y, t, 17, anchor="lm")
+
+
+def intro(title, lines):
     f = Frame()
-    held = i >= n // 3
-    head(f, "Up to 0.43: every write rewrote one row", "each rewrite leaves the old version behind for vacuum to clear")
+    f.text(W // 2, 150, title, 34, True)
+    for k, t in enumerate(lines):
+        f.text(W // 2, 230 + k * 40, t, 22, fill=INK if k == 0 else MUTED)
+    return f.im
+
+
+BEFORE = [  # (frames, held, step, explanation)
+    (35, False, 1, ["Every write that ends rewrites its tenant's row.", "PostgreSQL keeps the old version of the row for a while."]),
+    (35, False, 2, ["Vacuum clears the old versions away.", "A few are always there, and that is fine."]),
+    (40, True, 3, ["Now someone leaves a transaction open on that server:", "a backup, a report, a forgotten session."]),
+    (45, True, 4, ["Vacuum may not remove anything that transaction could", "still see. Every write now wades through the pile."]),
+]
+AFTER = [
+    (40, 1, ["A write no longer touches a shared row. It adds a small", "record to the table whose turn it is."]),
+    (40, 2, ["After 30 seconds the next table takes over."]),
+    (45, 3, ["The table after that is emptied in one go, after what", "it held has been folded into the pins."]),
+    (50, 4, ["Emptying a table needs no vacuum, so the open", "transaction is no longer in anyone's way."]),
+]
+
+
+def before(i):
+    """Scene 1: one row, its old versions, and a transaction left open."""
+    at = 0
+    for frames, held, step, lines in BEFORE:
+        if i < at + frames:
+            break
+        at += frames
+    f = Frame()
+    head(f, "Up to 0.43: every write rewrote one row", "the pin store keeps one row for each tenant that must stay on its database")
     session(f, held)
     f.rect((90, 190, 300, 270), fill=BLUE)
     f.text(195, 218, "tenant's row", 22, True, fill=WHITE)
     f.text(195, 248, "in the pin store", 16, fill=WHITE)
-    f.text(600, 180, "old versions", 17, fill=MUTED)
-    if held:
-        dead = min(230, 12 + (i - n // 3) * 6)
-    else:
-        dead = 4 + (i % 6) * 2
+    f.text(600, 180, "old versions of that row", 17, fill=MUTED)
+    since = i - sum(x[0] for x in BEFORE[:2])
+    dead = min(230, 12 + since * 3) if held else 4 + (i % 6) * 2
     for k in range(dead):
         f.rect((360 + (k % 23) * 21, 200 + (k // 23) * 21, 376 + (k % 23) * 21, 216 + (k // 23) * 21), fill=GREY, r=3)
-    if held:
-        f.text(380, 470, "vacuum may remove nothing", 19, True, fill=PIN)
-        f.text(380, 498, "while that transaction is open", 19, True, fill=PIN)
-        latency(f, min(150000, 8 * 1.22 ** (i - n // 3)))
-    else:
-        f.text(380, 484, "vacuum keeps up", 19, True, fill=GREEN)
-        latency(f, 8)
+    note(f, step, lines)
+    latency(f, 116000 if step == 4 else 8)  # the measured p99 of 0.43: about 8 ms, and 116 s and more when held
     return f.im
 
 
-def after(i, n):
-    """Scene 2. Three tables take turns; the long transaction is there throughout."""
+def after(i):
+    """Scene 2: three tables take turns; the transaction is left open throughout."""
+    n = sum(x[0] for x in AFTER)
+    at = 0
+    for frames, step, lines in AFTER:
+        if i < at + frames:
+            break
+        at += frames
     f = Frame()
-    head(f, "0.44: three tables take turns", "one is written for 30 seconds, the next is emptied whole before its turn")
+    head(f, "0.44: three tables take turns", "a write adds a record to a table; nothing shared is rewritten")
     session(f, True)
-    slot, step = (i * 3 // n) % 3, ((i * 3) % n) / n
+    turn = n // 4
+    slot, part = (i // turn) % 3, (i % turn) / turn
     for t in range(3):
         x = 110 + t * 260
         writing, emptied = t == slot, t == (slot + 1) % 3
-        f.rect((x, 190, x + 220, 400), fill=WHITE, outline=PIN if writing else GREY, width=4 if writing else 2)
-        f.text(x + 110, 212, f"table {t}", 20, True)
+        f.rect((x, 180, x + 220, 380), fill=WHITE, outline=PIN if writing else GREY, width=4 if writing else 2)
+        f.text(x + 110, 200, f"table {t}", 19, True)
         if writing:
-            label, col, rows = "being written", PIN, int(4 + step * 44)
+            label, col, rows = "being written", PIN, int(4 + part * 44)
         elif emptied:
-            label, col, rows = ("emptied whole", GREEN, 0) if step > 0.25 else ("full", MUTED, 48)
+            label, col, rows = ("emptied in one go", GREEN, 0) if part > 0.3 or i < turn else ("full", MUTED, 48)
         else:
-            label, col, rows = "full, waiting its turn", MUTED, 48
-        if i < n // 3 and t != 0:
-            label, col, rows = ("empty", MUTED, 0)
+            label, col, rows = ("full, waits its turn", MUTED, 48) if i >= turn else ("empty", MUTED, 0)
         for k in range(rows):
-            f.dot(x + 26 + (k % 8) * 24, 244 + (k // 8) * 24, 7, BLUE)
-        f.text(x + 110, 420, label, 17, True, fill=col)
-    f.text(330, 480, "emptying a table needs no vacuum", 19, True, fill=GREEN)
+            f.dot(x + 26 + (k % 8) * 24, 226 + (k // 8) * 24, 7, BLUE)
+        f.text(x + 110, 402, label, 17, True, fill=col)
+    note(f, step, lines)
     latency(f, 7)
     return f.im
 
 
+def closing():
+    return intro("Measured, with a transaction left open", [
+        "The slowest 1 % of writes waited about 7 ms with 0.44.",
+        "With 0.43 they waited two minutes.",
+        "800 writes a second, one tenant, one test host, PostgreSQL 16, 18 and 19.",
+    ])
+
+
+def frames_all():
+    fr = [intro("Why 0.44 changed the pin store", [
+        "walpin notes each write in a small database, the pin store.",
+        "Up to 0.43 that note rewrote one shared row.",
+        "Here is what went wrong with that, and what replaced it.",
+    ])] * 40
+    nb = sum(x[0] for x in BEFORE)
+    fr += [before(i) for i in range(nb)] + [before(nb - 1)] * 15
+    na = sum(x[0] for x in AFTER)
+    fr += [after(i) for i in range(na)] + [after(na - 1)] * 10
+    return fr + [closing()] * 50
+
+
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.abspath(__file__))
-    frames = [before(i, 45) for i in range(45)] + [before(44, 45)] * 12
-    frames += [after(i, 108) for i in range(108)] + [after(107, 108)] * 15
+    frames = frames_all()
     fd = os.environ.get("WALPIN_FRAMES")
     if fd:
         os.makedirs(fd, exist_ok=True)
