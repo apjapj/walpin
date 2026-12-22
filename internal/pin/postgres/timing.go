@@ -99,6 +99,7 @@ func (s *Store) WriteMetrics(w io.Writer) {
 	s.writeBatchMetrics(w)
 	s.writeClockMetrics(w)
 	s.writeHealthMetrics(w)
+	s.writeRotateMetrics(w)
 }
 
 // timed runs f on a pooled connection within the store's timeout, telling apart

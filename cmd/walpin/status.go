@@ -164,7 +164,7 @@ func printJSON(w io.Writer, snap pin.Snapshot, st *obs.StoreStatus, confirmed ma
 		out.Pins = append(out.Pins, jp)
 	}
 	for _, h := range snap.Holders {
-		jh := map[string]any{"id": string(h.ID), "state": holderState(h, now),
+		jh := map[string]any{"id": string(h.ID), "version": h.Version, "state": holderState(h, now),
 			"lease_remaining_seconds": h.Until.Sub(now).Seconds(), "in_flight": h.InFlight}
 		if !h.OldestBegan.IsZero() {
 			jh["oldest_transaction_age_seconds"] = now.Sub(h.OldestBegan).Seconds()
@@ -248,14 +248,22 @@ func printStatus(w io.Writer, snap pin.Snapshot, confirmed map[pin.Cluster]pin.L
 	fmt.Fprintf(w, "\nProxies: %d\n", len(snap.Holders))
 	if len(snap.Holders) > 0 {
 		tw := tabwriter.NewWriter(w, 2, 0, 2, ' ', 0)
-		fmt.Fprintln(tw, "ID\tSTATE\tLEASE\tIN FLIGHT\tOLDEST BEGAN")
+		fmt.Fprintln(tw, "ID\tVERSION\tSTATE\tLEASE\tIN FLIGHT\tOLDEST BEGAN")
 		for _, h := range snap.Holders {
 			lease := "-"
 			if !h.Reaped {
 				lease = h.Until.Sub(now).Round(time.Second).String()
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", h.ID, holderState(h, now), lease, h.InFlight, ago(h.OldestBegan, now))
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\n", h.ID, holderVersion(h), holderState(h, now), lease, h.InFlight, ago(h.OldestBegan, now))
 		}
 		tw.Flush()
 	}
+}
+
+// holderVersion is the proxy's walpin version as status shows it.
+func holderVersion(h pin.HolderInfo) string {
+	if h.Version == "" {
+		return "-"
+	}
+	return h.Version
 }

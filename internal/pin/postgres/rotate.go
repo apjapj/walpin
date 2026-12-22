@@ -3,12 +3,11 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/apjapj/walpin/internal/pin"
 )
 
 // Since schema version 3 a transaction no longer touches its tenant's pin row.
@@ -61,6 +60,7 @@ func untoken(t int64) (id int64, part int, ok bool) {
 }
 
 var partsSchema = `
+ALTER TABLE walpin_store.holders ADD version text NOT NULL DEFAULT '';
 CREATE SEQUENCE walpin_store.txn_ids;
 ` + partTables + `
 CREATE VIEW walpin_store.inflight AS
@@ -225,4 +225,22 @@ TRUNCATE walpin_store.prog_%[1]d`, n))
 	return nil
 }
 
-var _ = pin.Blue
+// writeRotateMetrics: only a store that has been asked to Release (a runner's)
+// empties tables, so only it has something to say.
+func (s *Store) writeRotateMetrics(w io.Writer) {
+	if s.rotated.Load() == 0 {
+		return
+	}
+	fmt.Fprintln(w, "# HELP walpin_store_rotation_age_seconds Time since this runner last emptied one of the pin store's rotating tables, or found nothing to empty. The tables are written for 30 s each in turn; if this grows past a few minutes they are not being emptied (a session holding a lock on them, or no privilege to truncate) and they grow.")
+	fmt.Fprintln(w, "# TYPE walpin_store_rotation_age_seconds gauge")
+	age := 0.0
+	if ok := s.rotateOK.Load(); ok != 0 {
+		age = time.Duration(s.wall().UnixNano() - ok).Seconds()
+	} else {
+		age = time.Duration(s.wall().UnixNano() - s.opened).Seconds()
+	}
+	fmt.Fprintf(w, "walpin_store_rotation_age_seconds %g\n", age)
+	fmt.Fprintln(w, "# HELP walpin_store_rotation_failures_total Attempts to empty a rotating table that failed, most often because the lock was not free within 100 ms.")
+	fmt.Fprintln(w, "# TYPE walpin_store_rotation_failures_total counter")
+	fmt.Fprintf(w, "walpin_store_rotation_failures_total %d\n", s.rotateFails.Load())
+}

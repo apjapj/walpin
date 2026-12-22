@@ -297,7 +297,7 @@ The rules for a step:
   the file.
 - No downgrade. An older walpin on an upgraded store is refused at start.
 
-### PostgreSQL version 2 (walpin 0.44.0): advisory locks
+### PostgreSQL versions 2 and 3 (walpin 0.44.0): advisory locks, and no update of the pin per transaction
 
 Up to version 1 every transaction took a row lock on its tenant's pin and on its proxy's record
 while it began, and the in-flight table had a foreign key to the pins, which takes the same
@@ -322,6 +322,22 @@ The store server's lock table holds these locks: a proxy at most about 1,000 at 
 of up to 128 tenants) and a runner 256. PostgreSQL's default table has room for 6,400
 (`max_locks_per_transaction` 64 times `max_connections` 100). Two tenants whose names hash alike
 share a lock, which only makes a release skip one of them for a pass.
+
+**Version 3** takes the transaction off the pin row altogether. Its in-flight record goes into one of three tables
+(`txns_0` to `txns_2`), written for 30 seconds in turn; its end deletes the record and inserts the position reached into one
+of `prog_0` to `prog_2`. The runner empties the table that comes next: it folds the positions into the pins and truncates.
+Before, every transaction left a dead version of its pin row and a dead record, and while any session on the store server held
+an old snapshot (a dump, a client left in a transaction, an abandoned replication slot) vacuum could remove none of them: the
+store fell from about 17,000 transactions a second to under 1,000 in the model. A `TRUNCATE` needs no vacuum.
+
+- What a pin waits for is now its own `lsn` and every position recorded since. `walpin status`, `Release` and drains read
+  both; to look by hand use the view `walpin_store.pins_now`, not the table `pins`, and `walpin_store.inflight` for the
+  records.
+- The step only adds tables, views and a column. Proxies of 0.43 keep their records in the table `txns` and update the pin
+  themselves, as before; both are still read.
+- The runner's role must be able to truncate the new tables (it does if it owns the schema, as after `walpin init`).
+- `walpin_store_rotation_age_seconds` and the alert `WalpinStoreNotRotating` say when the tables are not being emptied.
+- `walpin status` shows each proxy's walpin version, so you can see when the last 0.43 proxy has gone.
 
 **Tested:** unit tests with made-up steps (dry run, apply, second run, failing step rolled back,
 newer store refused), SQLite and PostgreSQL 19. The step to version 2 on a store with a pin and

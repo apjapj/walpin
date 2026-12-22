@@ -33,6 +33,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/apjapj/walpin"
 	"github.com/apjapj/walpin/internal/pin"
 )
 
@@ -118,6 +119,7 @@ type Store struct {
 	// rotated is when this store last looked for a table to empty, rotateOK when one
 	// last went well (both this host's clock, nanoseconds), rotateFails how often not.
 	rotated, rotateOK, rotateFails atomic.Int64
+	opened                         int64 // when this store was opened, this host's clock
 	completes                      *queue[completeReq]
 	begins                         *queue[beginReq]
 	calls                          callStats
@@ -185,7 +187,7 @@ func Init(ctx context.Context, dsn string) error {
 // It refuses a server with synchronous_commit or fsync off: a pin that a crash
 // can forget is not a pin.
 func Open(ctx context.Context, dsn string, minHold time.Duration, now func() time.Time, opts ...Option) (*Store, error) {
-	s := &Store{holder: pin.NewHolderID(), minHold: minHold, now: now, timeout: DefaultTimeout, completeFlushers: DefaultCompleteFlushers, beginFlushers: DefaultBeginFlushers, directCalls: autoDirectCalls, poolSize: defaultPoolSize, maxSkew: DefaultMaxClockSkew, wallClock: now == nil, wall: time.Now}
+	s := &Store{holder: pin.NewHolderID(), minHold: minHold, now: now, timeout: DefaultTimeout, completeFlushers: DefaultCompleteFlushers, beginFlushers: DefaultBeginFlushers, directCalls: autoDirectCalls, poolSize: defaultPoolSize, maxSkew: DefaultMaxClockSkew, wallClock: now == nil, wall: time.Now, opened: time.Now().UnixNano()}
 	for _, o := range opts {
 		o(s)
 	}
@@ -606,9 +608,9 @@ func (s *Store) Heartbeat(ctx context.Context, ttl time.Duration) error {
 	defer cancel()
 	var server int64
 	t0 := s.wall()
-	err := s.beat.QueryRow(ctx, "INSERT INTO walpin_store.holders AS h (id, until) VALUES ($1, $2)"+
+	err := s.beat.QueryRow(ctx, "INSERT INTO walpin_store.holders AS h (id, until, version) VALUES ($1, $2, $3)"+
 		" ON CONFLICT (id) DO UPDATE SET until = excluded.until WHERE NOT h.condemned RETURNING "+serverClock,
-		string(s.holder), s.now().Add(ttl).UnixNano()).Scan(&server)
+		string(s.holder), s.now().Add(ttl).UnixNano(), walpin.Version).Scan(&server)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pin.ErrFenced
 	}
@@ -737,7 +739,7 @@ func (s *Store) Snapshot(ctx context.Context) (snap pin.Snapshot, err error) {
 		}); err != nil {
 			return err
 		}
-		rows, err = tx.Query(ctx, `SELECT h.id, h.until, h.condemned, h.reaped,
+		rows, err = tx.Query(ctx, `SELECT h.id, h.until, h.condemned, h.reaped, h.version,
 			(SELECT count(*) FROM walpin_store.inflight t WHERE t.holder = h.id),
 			(SELECT coalesce(min(started), 0) FROM walpin_store.inflight t WHERE t.holder = h.id) FROM walpin_store.holders h ORDER BY h.until DESC`)
 		if err != nil {
@@ -746,7 +748,7 @@ func (s *Store) Snapshot(ctx context.Context) (snap pin.Snapshot, err error) {
 		var h pin.HolderInfo
 		var id string
 		var began int64
-		_, err = pgx.ForEachRow(rows, []any{&id, &until, &h.Condemned, &h.Reaped, &h.InFlight, &began}, func() error {
+		_, err = pgx.ForEachRow(rows, []any{&id, &until, &h.Condemned, &h.Reaped, &h.Version, &h.InFlight, &began}, func() error {
 			q := h
 			if began != 0 {
 				q.OldestBegan = time.Unix(0, began)

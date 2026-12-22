@@ -103,6 +103,21 @@ callers of the tenant waited up to 10 s each; 3 failed drains in 50 s were count
 **Not covered:** the metric is 0 when the store's role cannot see other sessions (it needs `pg_monitor`).
 **Tried:** a session holding a snapshot is seen by the metric, the log line and `walpin check` (unit test and by hand on the dev clusters). A long query on a real standby with `hot_standby_feedback` is seen on the primary with the standby's name, and is gone when the query ends (`TestHealthSeesAStandbysQuery`, PostgreSQL 19). A replication slot holding a horizon by itself is not tested. The alert rule itself has not been fired in a rehearsal.
 
+## WalpinStoreNotRotating
+The PostgreSQL pin store keeps in-flight records and positions in three tables each, written for 30 seconds in turn, and the
+runner empties the one that comes next (it folds the positions into the pins and truncates). This alert says no runner has
+managed to for 10 minutes. Nothing is unsafe and nothing stops: the tables grow, and with them the time `Release` takes.
+
+- `walpin_store_rotation_failures_total` rising: the runner asks for the table's lock and gives up after 100 ms. Look for who
+  holds it: `SELECT pid, mode, granted, a.application_name, a.state, a.xact_start FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE relation::regclass::text LIKE 'walpin_store.%'`.
+  A dump of the store database or a session left in a transaction after reading these tables is the usual one. End it.
+- Not rising, and the age still grows: no runner is calling `Release` at all (see the runner's own alerts), or its role may
+  not truncate the tables (it must own them, or have `TRUNCATE`).
+- A transaction that stays open for hours keeps its record, and so its table, from being truncated. That one table then
+  keeps its dead rows until the transaction ends; the alert does not fire for it.
+
+**Tried:** unit tests only (a fold and truncate, a table kept by a long transaction). The alert itself has not been fired.
+
 ## What this runbook does not cover
 Scaling decisions, upgrades ([pin-store](pin-store.md#upgrading)), moving a migration back ([runbook-failover](runbook-failover.md)), security incidents, and a cluster failover (see
 [patroni](patroni.md), [repmgr](repmgr.md), [pg-auto-failover](pg-auto-failover.md), [cloudnativepg](cloudnativepg.md)). The alert rules were checked against the exported metric names, and the faults above were

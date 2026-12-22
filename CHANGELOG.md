@@ -7,6 +7,12 @@
   foreign key from the in-flight table to the pins, which took the same row lock, is gone. **Run `walpin store upgrade`,
   then replace the runner, then the proxies**: see [docs/pin-store.md](docs/pin-store.md#postgresql-version-2-walpin-0440-advisory-locks).
   Proxies of 0.43 may share the upgraded store; a runner of 0.43 is refused on it.
+- PostgreSQL pin store, schema version 3: a transaction no longer updates its tenant's pin row. In-flight records and the
+  positions reached go into tables that are written for 30 seconds in turn and truncated by the runner, which folds the
+  positions into the pins first. A session holding an old snapshot on the store server no longer brings the store down with
+  it. The step is part of the same `walpin store upgrade`. New: the views `walpin_store.pins_now` and `walpin_store.inflight`,
+  the metrics `walpin_store_rotation_age_seconds` and `walpin_store_rotation_failures_total`, the alert `WalpinStoreNotRotating`.
+- `walpin status` and `walpin top` show each proxy's walpin version.
 - `Release` takes at most 256 pins per transaction and a batch of `Begin` calls at most 128, so that the advisory locks
   held at once stay far below the server's lock table.
 ### Added

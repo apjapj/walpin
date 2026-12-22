@@ -88,7 +88,7 @@ func TestPinStaysUnderATransaction(t *testing.T) {
 							return
 						default:
 						}
-						tn := fmt.Sprintf("t%d", (w+i)%3)
+						tn := fmt.Sprintf("t%d", (w*2+i)%48) // twice as many tenants as writers: pins fall idle and are released
 						_, tok, err := s.Begin(ctx, tn, pin.Blue)
 						if err != nil {
 							report(fmt.Errorf("Begin: %w", err))

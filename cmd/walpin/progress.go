@@ -377,9 +377,9 @@ func printTop(w io.Writer, v view, n int, now time.Time) {
 	fmt.Fprintf(w, "\nProxies: %d\n", len(v.snap.Holders))
 	if len(v.snap.Holders) > 0 {
 		tw := tabwriter.NewWriter(w, 2, 0, 2, ' ', 0)
-		fmt.Fprintln(tw, "ID\tSTATE\tIN FLIGHT\tOLDEST BEGAN")
+		fmt.Fprintln(tw, "ID\tVERSION\tSTATE\tIN FLIGHT\tOLDEST BEGAN")
 		for _, h := range v.snap.Holders {
-			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", h.ID, holderState(h, now), h.InFlight, ago(h.OldestBegan, now))
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", h.ID, holderVersion(h), holderState(h, now), h.InFlight, ago(h.OldestBegan, now))
 		}
 		tw.Flush()
 	}

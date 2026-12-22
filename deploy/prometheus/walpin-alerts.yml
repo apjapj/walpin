@@ -125,6 +125,14 @@ groups:
           runbook: "docs/runbook-alerts.md#walpinstoresnapshotheld"
           summary: "A session on the pin store server has held a snapshot for over 5 minutes"
           description: "Vacuum cannot clean the pin table while it is held, and every transaction through walpin gets slower. Find it in pg_stat_activity on the store server (the proxy's log names it) and end it."
+      - alert: WalpinStoreNotRotating
+        expr: max(walpin_store_rotation_age_seconds) > 600
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          runbook: "docs/runbook-alerts.md#walpinstorenotrotating"
+          summary: "The runner has not emptied the pin store's rotating tables for over 10 minutes"
+          description: "The tables of in-flight records and positions grow until it can. Usually a session holds a lock on them (a dump of the store); see walpin_store_rotation_failures_total and pg_locks on the store server."
       - alert: WalpinBeginErrors
         expr: increase(walpin_proxy_begin_errors_total[5m]) > 0
         labels: {severity: critical}
