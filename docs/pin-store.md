@@ -277,9 +277,9 @@ A proxy that dies leaves its in-flight records. The [reaper](reaper.md) clears
 them after fencing the dead proxy.
 
 ## Schema versions
-Each store carries a schema version (SQLite 2, PostgreSQL 1; neither has changed since
-v0.22.2). `Open` refuses a store that is older than the binary, and names the command to run;
-it refuses a store that is newer with "upgrade walpin".
+Each store carries a schema version (SQLite 2, unchanged since v0.22.2; PostgreSQL 2 since
+walpin 0.44.0). `Open` refuses a store that is older than the binary, and names the command to
+run; it refuses a store that is newer with "upgrade walpin".
 
 ```sh
 walpin store version -store-dsn "$DSN"           # exit 0 current, 3 needs an upgrade, 4 newer than this walpin
@@ -287,23 +287,47 @@ walpin store upgrade -dry-run -store-dsn "$DSN"  # list the steps, change nothin
 walpin store upgrade -store-dsn "$DSN"
 ```
 
-**There is no step to run yet.** No schema change has shipped, so both commands report
-"nothing to do" on every store. The command is there so that the first change has a tested
-way in, with the rules fixed beforehand:
+The rules for a step:
 
-- A step only adds (tables, columns with defaults, indexes), so the walpin version before it
-  keeps working on the upgraded store. The order of a rolling upgrade is then: upgrade the
-  store, replace the runners and proxies one by one. Removing or renaming something waits for
-  the version after the one that stopped using it.
+- The proxies of the walpin version before keep working on the upgraded store. The order of a
+  rolling upgrade is: upgrade the store, replace the runner, replace the proxies one by one.
 - PostgreSQL: one transaction per step, so a step that fails leaves the store as it was; two
   upgrades started at once run one after the other (advisory lock); a second run does nothing.
 - SQLite: all steps in one transaction. Stop the proxy and the runner first, since they share
   the file.
 - No downgrade. An older walpin on an upgraded store is refused at start.
 
+### PostgreSQL version 2 (walpin 0.44.0): advisory locks
+
+Up to version 1 every transaction took a row lock on its tenant's pin and on its proxy's record
+while it began, and the in-flight table had a foreign key to the pins, which takes the same
+lock. With many transactions of one tenant at once PostgreSQL keeps the lockers of that one row
+in a multixact, and the store spent its time there. From version 2 a `Begin` takes two shared
+advisory locks instead, in a statement of its own sent in the same message, and `Release`,
+drains and the reaper take the exclusive ones. Nothing is written to the rows.
+
+Upgrading from 0.43:
+
+1. `walpin store upgrade` with the 0.44 binary. It drops the foreign key and adds two guard
+   triggers. It needs both tables for an instant and gives up after 5 s rather than queue
+   behind a long transaction (a dump of the store, say) with every `Begin` behind it; run it
+   again then.
+2. Replace the runner at once. **A runner of 0.43 on the upgraded store releases nothing and
+   reaps nothing**: the guard refuses it with "Upgrade the runner", because it does not wait
+   for the new locks. Tenants stay pinned meanwhile, which is safe.
+3. Replace the proxies one by one. Proxies of 0.43 and 0.44 may share the store for as long as
+   that takes: the old ones still lock the rows, and the new runner honours both kinds.
+
+The store server's lock table holds these locks: a proxy at most about 1,000 at once (8 batches
+of up to 128 tenants) and a runner 256. PostgreSQL's default table has room for 6,400
+(`max_locks_per_transaction` 64 times `max_connections` 100). Two tenants whose names hash alike
+share a lock, which only makes a release skip one of them for a pass.
+
 **Tested:** unit tests with made-up steps (dry run, apply, second run, failing step rolled back,
-newer store refused), SQLite and PostgreSQL 19. **Not tested:** a real step, since none exists,
-and so no rolling upgrade across one.
+newer store refused), SQLite and PostgreSQL 19. The step to version 2 on a store with a pin and
+a record of 0.43: the old proxy's `Begin` still holds its pin, an old runner's release and
+condemnation are refused, the new proxy works beside it (unit test, PostgreSQL 19).
+**Not tested yet:** a rolling upgrade from 0.43 to 0.44 with real proxies under load.
 
 Replacing a pin file follows the same rule as losing one: stop all writers and
 confirm replication has caught up both ways before `Init`.

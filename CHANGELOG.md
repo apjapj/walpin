@@ -1,6 +1,14 @@
 # Changelog
 
 ## 0.44.0 - unreleased
+### Changed
+- PostgreSQL pin store, schema version 2: a transaction no longer locks its tenant's pin row and its proxy's row while it
+  begins. `Begin` takes two shared advisory locks instead, and `Release`, drains and the reaper the exclusive ones; the
+  foreign key from the in-flight table to the pins, which took the same row lock, is gone. **Run `walpin store upgrade`,
+  then replace the runner, then the proxies**: see [docs/pin-store.md](docs/pin-store.md#postgresql-version-2-walpin-0440-advisory-locks).
+  Proxies of 0.43 may share the upgraded store; a runner of 0.43 is refused on it.
+- `Release` takes at most 256 pins per transaction and a batch of `Begin` calls at most 128, so that the advisory locks
+  held at once stay far below the server's lock table.
 ### Added
 - `walpin progress`: how many tenants are where the ramp wants them, and which a pin still holds on the other cluster,
   grouped by what they wait for. `walpin top`: the same every two seconds with the busiest pins, the proxies and the pin
