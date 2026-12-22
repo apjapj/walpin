@@ -266,3 +266,35 @@ func TestInterlockLocks(t *testing.T) {
 		t.Fatalf("release afterwards: %d %v", n, err)
 	}
 }
+
+// More idle pins than one Release transaction takes: all of them go, a chunk
+// at a time.
+func TestReleaseInChunks(t *testing.T) {
+	ctx := context.Background()
+	dsn := newStore(t)
+	s := mustOpen(t, dsn, 0, nil)
+	c, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(ctx)
+	want := 2*releaseChunk + 7
+	if _, err := c.Exec(ctx, "INSERT INTO walpin_store.pins (tenant, owner) SELECT 't' || g, 'blue' FROM generate_series(1, $1) g", want); err != nil {
+		t.Fatal(err)
+	}
+	// One of them has a Begin under way and one a record in flight: both stay.
+	tx, err := c.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, lockBegin, []string{"t300"}, "other"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Begin(ctx, "t5", pin.Blue); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Release(ctx, pin.Blue, 1<<40); err != nil || n != want-2 {
+		t.Fatalf("released %d of %d: %v", n, want-2, err)
+	}
+}

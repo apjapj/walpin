@@ -477,47 +477,55 @@ func (s *Store) exec(ctx context.Context, query string, args ...any) (n int64, e
 
 const idle = "NOT EXISTS (SELECT 1 FROM walpin_store.txns t WHERE t.tenant = pins.tenant)"
 
-// Release implements pin.Store.
+// Release implements pin.Store. It works through the pins in tenant order, a
+// chunk per transaction, so that it never holds more than releaseChunk
+// advisory locks; a chunk that fails leaves the ones before it released.
 func (s *Store) Release(ctx context.Context, owner pin.Cluster, confirmed pin.LSN) (n int, err error) {
 	v, err := toInt(confirmed)
 	if err != nil {
 		return 0, err
 	}
-	err = s.write(ctx, func(tx pgx.Tx) error {
-		now := s.now()
-		where := "owner = $1 AND lsn <= $2 AND last_write <= $3 AND (drain_id = 0 OR drain_until <= $4) AND " + idle
-		args := []any{string(owner), v, now.Add(-s.minHold).UnixNano(), now.UnixNano()}
-		// A pin someone is using is skipped: it is not releasable anyway.
-		rows, err := tx.Query(ctx, "SELECT tenant FROM walpin_store.pins WHERE "+where+
-			" ORDER BY tenant FOR UPDATE SKIP LOCKED", args...)
+	after, more := "", true
+	for more {
+		var got int
+		next := after
+		err = s.write(ctx, func(tx pgx.Tx) error {
+			got, more = 0, false
+			now := s.now()
+			where := "owner = $1 AND lsn <= $2 AND last_write <= $3 AND (drain_id = 0 OR drain_until <= $4) AND " + idle
+			args := []any{string(owner), v, now.Add(-s.minHold).UnixNano(), now.UnixNano()}
+			// A pin someone is using is skipped: it is not releasable anyway.
+			rows, err := tx.Query(ctx, "SELECT tenant FROM walpin_store.pins WHERE "+where+
+				" AND tenant > $5 ORDER BY tenant LIMIT $6 FOR UPDATE SKIP LOCKED", append(args, after, releaseChunk)...)
+			if err != nil {
+				return err
+			}
+			locked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil || len(locked) == 0 {
+				return err
+			}
+			more, next = len(locked) == releaseChunk, locked[len(locked)-1]
+			// And the tenants no Begin is under way for. One that is, is skipped.
+			rows, err = tx.Query(ctx, tryPins, locked)
+			if err != nil {
+				return err
+			}
+			if locked, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || len(locked) == 0 {
+				return err
+			}
+			if _, err := tx.Exec(ctx, mayDrop); err != nil {
+				return err
+			}
+			// Checked again: this statement sees transactions that began while the
+			// first one was running.
+			tag, err := tx.Exec(ctx, "DELETE FROM walpin_store.pins WHERE "+where+" AND tenant = ANY($5)", append(args, locked)...)
+			got = int(tag.RowsAffected())
+			return err
+		})
 		if err != nil {
-			return err
+			return n, err
 		}
-		locked, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil || len(locked) == 0 {
-			n = 0
-			return err
-		}
-		// And the tenants no Begin is under way for. One that is, is skipped.
-		rows, err = tx.Query(ctx, tryPins, locked)
-		if err != nil {
-			return err
-		}
-		if locked, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || len(locked) == 0 {
-			n = 0
-			return err
-		}
-		if _, err := tx.Exec(ctx, mayDrop); err != nil {
-			return err
-		}
-		// Checked again: this statement sees transactions that began while the
-		// first one was running.
-		tag, err := tx.Exec(ctx, "DELETE FROM walpin_store.pins WHERE "+where+" AND tenant = ANY($5)", append(args, locked)...)
-		n = int(tag.RowsAffected())
-		return err
-	})
-	if err != nil {
-		return 0, err
+		n, after = n+got, next
 	}
 	return n, nil
 }

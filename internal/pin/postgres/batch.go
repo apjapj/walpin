@@ -24,6 +24,15 @@ const DefaultBeginFlushers = 8
 // maxBatch bounds one batch statement.
 const maxBatch = 512
 
+// maxBeginBatch bounds a batch of Begins: each takes an advisory lock per
+// tenant, and the server's lock table is shared by everyone on it. With eight
+// flushers a proxy holds at most about a thousand at once.
+const maxBeginBatch = 128
+
+// releaseChunk is how many pins one Release transaction takes: it holds an
+// advisory lock for each until it commits.
+const releaseChunk = 256
+
 // WithCompleteFlushers sets how many batches of Complete calls run in the store
 // at once. Complete calls that arrive while a batch is running wait for the next
 // one, so the store gets one UPDATE per tenant and batch instead of one per
@@ -87,6 +96,8 @@ var errClosed = errors.New("pin store is closed")
 // queue collects calls and hands them in batches to flush, from n goroutines. A
 // call waits only if every flusher is busy, so a lone call is never delayed.
 type queue[R any] struct {
+	// max bounds one batch.
+	max     int
 	mu      sync.Mutex
 	pending []*R
 	wake    chan struct{}
@@ -118,7 +129,7 @@ type queue[R any] struct {
 }
 
 func newQueue[R any](n, direct int, flush func([]*R), fail func(*R, error)) *queue[R] {
-	q := &queue[R]{wake: make(chan struct{}, 1), stop: make(chan struct{}), fail: fail, direct: map[string]struct{}{}, directMax: direct}
+	q := &queue[R]{wake: make(chan struct{}, 1), stop: make(chan struct{}), fail: fail, direct: map[string]struct{}{}, directMax: direct, max: maxBatch}
 	for range n {
 		q.wg.Add(1)
 		go func() {
@@ -170,7 +181,7 @@ func (q *queue[R]) take() []*R {
 	if q.key != nil {
 		return q.takeFree()
 	}
-	n := min(len(q.pending), maxBatch)
+	n := min(len(q.pending), q.max)
 	reqs := q.pending[:n:n]
 	q.pending = q.pending[n:]
 	if n > 0 {
@@ -200,7 +211,7 @@ func (q *queue[R]) takeFree() []*R {
 	for _, r := range q.pending {
 		k := q.key(r)
 		_, got := mine[k]
-		if _, busy := q.busy[k]; len(reqs) < maxBatch && (got || !busy) {
+		if _, busy := q.busy[k]; len(reqs) < q.max && (got || !busy) {
 			reqs = append(reqs, r)
 			mine[k] = struct{}{}
 			q.busy[k] = struct{}{}
@@ -320,8 +331,9 @@ func (s *Store) startBatchers() {
 	if s.beginFlushers > 0 {
 		s.begins = newQueue(s.beginFlushers, s.directCalls, s.flushBegins, func(r *beginReq, err error) { r.done <- beginRes{err: err} })
 		// Begins of different tenants do not wait for each other in the store
-		// (they share-lock the pin), so one may go directly while batches run.
+		// (their locks are shared), so one may go directly while batches run.
 		s.begins.eager, s.begins.spare = true, spare
+		s.begins.max = maxBeginBatch
 	}
 }
 
