@@ -228,6 +228,28 @@ ID                          VERSION  STATE  IN FLIGHT  OLDEST BEGAN
 SKDJBJ47OY23VLY7LUWOJQIEQD  0.44.0   live   8          0s ago
 ```
 
+## May the applications leave? `walpin finish`
+```bash
+walpin finish -store-dsn ...            # ending on green
+walpin finish -store-dsn ... -to blue   # ending on blue, after going back
+```
+At the end of a migration, this says whether applications may connect to the cluster directly. It reads the ramp and
+the pins and changes nothing. Exit status 0 means yes, 3 means not yet (the output names what is in the way), 1 means
+it could not read. `-json` prints the same as JSON.
+
+```
+ok       the ramp sends every tenant to green: the ramp is at 100%; green needs 100%
+ok       no tenant is fixed to blue: none
+NOT YET  no pin holds a tenant on blue: 4: t1, t2, t3, t4
+NOT YET  no transaction is in flight on blue: 2, of 2 tenants: t1, t2
+ok       no drain is running: none
+
+Not yet: keep applications on the proxies. See `walpin progress` for what each tenant waits for.
+```
+
+It takes the ramp from `-ramp-file`, else from the store, else from `-percent`. With a ramp file it cannot see what
+each proxy has loaded, and says so. The whole procedure is in the [migration runbook](runbook-migration.md#6-ending-the-migration).
+
 ## Health checks
 With `-metrics-listen`, both commands also answer:
 
@@ -297,6 +319,7 @@ or a private network. Metrics are aggregates; no tenant is named.
 | `walpin_store_connections{state}` | PostgreSQL store only: connections `in_use`, and `max` |
 | `walpin_proxy_transactions_total{cluster,kind}` | The proxy: read, write or unknown (counted as a write) |
 | `walpin_proxy_denied_logins_total` | The proxy: logins refused because the user may not use that [tenant](proxy.md#limiting-a-user-to-some-tenants) (only with `-auth-file`) |
+| `walpin_proxy_client_connections` | The proxy: clients logged in now. 0 on every proxy means no application uses walpin any more |
 | `walpin_proxy_begin_errors_total` | The proxy: transactions that could not start, after `-begin-wait`; each ended a client session |
 | `walpin_proxy_begin_waited_total` | The proxy: transactions that started after at least one retry |
 | `walpin_proxy_begin_wait_max_seconds` | The proxy: the longest such wait since start (a gauge). Compare with `-begin-wait`; [runbook](runbook-failover.md) |

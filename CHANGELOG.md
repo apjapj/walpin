@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.45.0 - 2026-12-22
+### Added
+- `walpin finish`: at the end of a migration, says whether applications may connect to the cluster directly. It reads
+  the ramp and the pins, changes nothing, and exits 0 for yes and 3 for not yet, naming what is in the way. `-to blue`
+  is for ending on blue after going back. The steps are in the
+  [migration runbook](docs/runbook-migration.md#6-ending-the-migration).
+- `walpin_proxy_client_connections`: the number of clients logged in to a proxy. When it is 0 on every proxy, no
+  application uses walpin any more and the proxies can be stopped.
+
 ## 0.44.0 - 2026-12-22
 ### Changed
 - PostgreSQL pin store, schema version 2: a transaction no longer locks its tenant's pin row and its proxy's row while it

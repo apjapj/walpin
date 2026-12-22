@@ -114,6 +114,8 @@ type stats struct {
 	// txns[cluster][kind]: kind 0 read, 1 write, 2 unknown (counted as a write).
 	txns        [2][3]atomic.Uint64
 	beginErrors atomic.Uint64
+	// clients is the number of client connections that are logged in now.
+	clients atomic.Int64
 	// beginRetries counts Begin attempts that failed and were tried again.
 	beginRetries atomic.Uint64
 	// beginWaited counts transactions that started after at least one retry;
@@ -144,6 +146,9 @@ func (i *Inventory) WriteMetrics(w io.Writer) {
 			fmt.Fprintf(w, "walpin_proxy_transactions_total{cluster=%q,kind=%q} %d\n", c, name, i.stats.txns[clusterIndex(c)][k].Load())
 		}
 	}
+	fmt.Fprintln(w, "# HELP walpin_proxy_client_connections Client connections logged in to this proxy now. Zero on every proxy means no application uses walpin any more.")
+	fmt.Fprintln(w, "# TYPE walpin_proxy_client_connections gauge")
+	fmt.Fprintf(w, "walpin_proxy_client_connections %d\n", i.stats.clients.Load())
 	fmt.Fprintln(w, "# HELP walpin_proxy_begin_errors_total Transactions refused because a pin or connection could not be taken.")
 	fmt.Fprintln(w, "# TYPE walpin_proxy_begin_errors_total counter")
 	fmt.Fprintf(w, "walpin_proxy_begin_errors_total %d\n", i.stats.beginErrors.Load())

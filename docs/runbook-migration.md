@@ -60,10 +60,47 @@ schemas stay compatible ([limits](limits.md)).
 
 ## 6. Ending the migration
 
-walpin has no command for this, and it is not tested as a procedure. What has to be true before the proxies are taken out
-of the path: the ramp has been at 100 with no tenant waiting, `walpin status` shows no pin and no transaction in flight,
-and the application has been stopped or switched to green in a way that cannot leave a session writing to blue. Then
-stop the proxies and runners, and remove the subscriptions, the guard schema and the roles yourself.
+The migration ends when every tenant is on one cluster and the applications connect to that cluster without walpin.
+The cluster is green after a full move, or blue if you went back. The order matters: an application that leaves the
+proxies too early reads from a cluster its tenant is not on.
+
+1. **Send everything to one side.** `walpin ramp set 100` (or the ramp file and `SIGHUP`), and remove any line that
+   fixes a tenant to blue. To end on blue instead: `walpin ramp set 0`, and no tenant fixed to green.
+2. **Ask whether it is safe.** `walpin finish -store-dsn ...` (add `-to blue` to end on blue; `-ramp-file FILE` if the
+   proxies use a ramp file). It changes nothing. It exits 0 when the ramp sends every tenant to that cluster, no pin
+   holds a tenant on the other one, no transaction is in flight there and no drain is running; it exits 3 and names
+   what is in the way otherwise. Right after the ramp change it says "not yet" until the last pins are released. A
+   tenant that never gets there has a reason `walpin progress` shows.
+3. **Freeze the ramp.** From here on nothing may send a tenant back. With the ramp in the store:
+   `walpin ramp pause -reason "ending the migration"`. With a ramp file: leave the file alone.
+4. **Move the applications, at your own pace.** Point each one at the cluster's own address, one at a time if you
+   like. Sessions through the proxies and sessions straight to the cluster may run side by side: both now reach the
+   same cluster. Leave the proxies and runners running until the last application has moved.
+5. **Wait until the proxies are idle.** `walpin_proxy_client_connections` on each proxy's metrics address is the number
+   of clients logged in; it must be 0 on all of them.
+6. **Ask again, then stop.** `walpin finish` once more, then stop the proxies (`SIGTERM`), then the runners.
+7. **Clean up, by hand.** walpin does none of this:
+   - Replication: `DROP SUBSCRIPTION` on the cluster you ended on, so that it no longer receives from the old one.
+     Keep the other direction for as long as you want the old cluster to follow as a copy; drop it when you retire
+     that cluster.
+   - `DROP SCHEMA walpin CASCADE` on both clusters removes the guard; then the proxy and runner roles.
+   - The pin store: drop its database, or delete the SQLite file.
+   - Sequences keep the step of 2 that `walpin sequences` gave them. That is harmless; change it back if you want to.
+
+Once an application writes to the cluster directly, going back through walpin is no longer covered by anything on
+this page: the old cluster still receives the writes while replication runs, but nothing checks that it has them
+before a read.
+
+**Tested** on walpin 0.45.0, PostgreSQL 16, 18 and 19, with both store kinds, on one host under a load of about 420
+writes a second with replication stalled 3 seconds in every 8. Steps 1, 2, 4 and 6 were run as written, with half the
+clients moving first and the rest 20 seconds later. Ending on green: 6 runs, 254,469 writes and 508,938 reads, none
+failed, none stale. Going back and ending on blue: 6 runs, 255,179 writes and 510,358 reads, none failed, none stale.
+`walpin finish` said "not yet" straight after the ramp change and yes 1 to 5 seconds later. In a control where clients
+left while every tenant was still on blue, the check said "not yet" and each of the 6 runs had 10,328 to 11,149 stale
+reads, about one read in five, with no error at all.
+
+**Not tested:** applications with long-lived or pooled connections that keep an old address, a proxy that never read
+the last ramp change (with a ramp file, check each proxy's log for the change), and the clean-up in step 7.
 
 ## What this runbook does not cover
 

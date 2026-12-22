@@ -253,6 +253,8 @@ func (a admission) RegisterSession(service string) error {
 	a.inv.pendingMu.Unlock()
 	if err != nil {
 		a.inv.states.Delete(id)
+	} else {
+		a.inv.stats.clients.Add(1)
 	}
 	return err
 }
@@ -260,5 +262,6 @@ func (a admission) RegisterSession(service string) error {
 func (a admission) DeregisterSession(service string) error {
 	user, id := splitService(service)
 	a.inv.states.Delete(id)
+	a.inv.stats.clients.Add(-1)
 	return a.Admission.DeregisterSession(user)
 }
