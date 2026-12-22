@@ -13,6 +13,7 @@
   it. The step is part of the same `walpin store upgrade`. New: the views `walpin_store.pins_now` and `walpin_store.inflight`,
   the metrics `walpin_store_rotation_age_seconds` and `walpin_store_rotation_failures_total`, the alert `WalpinStoreNotRotating`.
 - `walpin status` and `walpin top` show each proxy's walpin version.
+- Release binaries are built for linux/amd64, linux/arm64 and darwin/arm64. There is none for darwin/amd64 (Intel Macs): pg-proxy v0.2.0 does not compile there.
 - Built with Go 1.26.12 (`toolchain` line in `go.mod`, both Dockerfiles). `govulncheck` reported GO-2026-7052 in `net/http` of Go 1.26.11, reached through the metrics listener; with 1.26.12 it reports nothing that walpin calls.
 - `walpin store upgrade` tries again, up to 12 times, when a table's lock is not free within 5 seconds.
 - `Release` takes at most 256 pins per transaction and a batch of `Begin` calls at most 128, so that the advisory locks

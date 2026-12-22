@@ -27,7 +27,7 @@ jobs:
           - {os: ubuntu-22.04, goos: linux, goarch: amd64}
           - {os: ubuntu-22.04-arm, goos: linux, goarch: arm64}
           - {os: macos-latest, goos: darwin, goarch: arm64}
-          - {os: macos-latest, goos: darwin, goarch: amd64}
+          # No darwin/amd64: pg-proxy v0.2.0 uses syscall.TCP_KEEPCNT, which Go does not define there.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -41,8 +41,6 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
         run: |
-          # macOS: building amd64 on an arm64 runner needs the C compiler told the target.
-          if [ "$GOOS-$GOARCH" = darwin-amd64 ]; then export CC="clang -arch x86_64"; fi
           go build -trimpath -ldflags='-s -w' -o walpin ./cmd/walpin
           # A binary built for the runner's own platform is run once; a cross-built one is not.
           if [ "$(go env GOHOSTARCH)" = "$GOARCH" ]; then ./walpin -version; fi
