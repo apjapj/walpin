@@ -8,6 +8,10 @@
   [migration runbook](docs/runbook-migration.md#6-ending-the-migration).
 - `walpin_proxy_client_connections`: the number of clients logged in to a proxy. When it is 0 on every proxy, no
   application uses walpin any more and the proxies can be stopped.
+- `walpin finish -proxies HOST:PORT,...`: asks each proxy's metrics address which ramp it runs, and answers "not yet"
+  if one runs another ramp, cannot be read, or was not named. It also prints how many clients are still logged in.
+  A proxy that missed the last ramp-file change is the case this catches: in a test it sent a tenant back to blue
+  while `walpin finish` without `-proxies` said yes.
 
 ## 0.44.0 - 2026-12-22
 ### Changed

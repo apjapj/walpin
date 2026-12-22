@@ -247,8 +247,23 @@ ok       no drain is running: none
 Not yet: keep applications on the proxies. See `walpin progress` for what each tenant waits for.
 ```
 
-It takes the ramp from `-ramp-file`, else from the store, else from `-percent`. With a ramp file it cannot see what
-each proxy has loaded, and says so. The whole procedure is in the [migration runbook](runbook-migration.md#6-ending-the-migration).
+It takes the ramp from `-ramp-file`, else from the store, else from `-percent`. That is the ramp you intend; a proxy
+that never loaded the last change still routes by the old one, and a tenant with no pin then goes to the other
+cluster. Give `-proxies` to have that checked:
+
+```bash
+walpin finish -store-dsn ... -ramp-file /etc/walpin/ramp -proxies proxy-a:9432,proxy-b:9432
+```
+```
+ok       every proxy named runs this ramp: all 2 at 100%
+ok       every live proxy was named: 2 named with -proxies, 2 alive in the pin store
+note     clients logged in to the proxies: 8 (proxy-a:9432 4, proxy-b:9432 4): do not stop the proxies yet
+```
+The addresses are each proxy's `-metrics-listen`. The answer is "not yet" if a proxy runs another percentage or
+another number of fixed tenants, cannot be read, or if fewer proxies were named than are alive in the pin store.
+The note counts the clients still logged in, which is what to watch before stopping the proxies. Without
+`-proxies` and with a ramp file, the command says that it could not check the proxies. The whole procedure is in the
+[migration runbook](runbook-migration.md#6-ending-the-migration).
 
 ## Health checks
 With `-metrics-listen`, both commands also answer:

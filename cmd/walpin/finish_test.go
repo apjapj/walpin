@@ -64,3 +64,42 @@ func TestPrintFinish(t *testing.T) {
 		t.Errorf("ready output:\n%s", out)
 	}
 }
+
+func TestProxyChecks(t *testing.T) {
+	cfg := ramp.Config{Percent: 100}
+	for _, c := range []struct {
+		name   string
+		live   int
+		reads  []proxyRead
+		ready  bool
+		detail string
+	}{
+		{"both at 100", 2, []proxyRead{{Addr: "a", Percent: 100}, {Addr: "b", Percent: 100, Clients: 3}}, true, "do not stop the proxies yet"},
+		{"idle", 2, []proxyRead{{Addr: "a", Percent: 100}, {Addr: "b", Percent: 100}}, true, "no application uses them"},
+		{"one missed the change", 2, []proxyRead{{Addr: "a", Percent: 100}, {Addr: "b", Percent: 0}}, false, "b runs the ramp at 0%"},
+		{"one unreachable", 2, []proxyRead{{Addr: "a", Percent: 100}, {Addr: "b", Err: "refused", Percent: -1, Clients: -1}}, false, "b could not be read"},
+		{"one not named", 2, []proxyRead{{Addr: "a", Percent: 100}}, false, "1 named with -proxies, 2 alive"},
+		{"a tenant fixed on one proxy only", 1, []proxyRead{{Addr: "a", Percent: 100, Overrides: 1}}, false, "has 1 tenants fixed"},
+	} {
+		v := finishChecks(cfg, false, pin.Green, nil, false, 5)
+		proxyChecks(&v, cfg, c.live, c.reads)
+		var b bytes.Buffer
+		printFinish(&b, v)
+		if v.Ready != c.ready || !strings.Contains(b.String(), c.detail) {
+			t.Errorf("%s: ready=%v want %v; %q not in:\n%s", c.name, v.Ready, c.ready, c.detail, b.String())
+		}
+	}
+}
+
+func TestParseProxyMetrics(t *testing.T) {
+	r := proxyRead{Percent: -1, Overrides: -1, Clients: -1}
+	parseProxyMetrics(strings.NewReader("# HELP x y\nwalpin_ramp_percent 40\nwalpin_ramp_overrides 2\nwalpin_proxy_client_connections 7\nother 1\n"), &r)
+	if r.Percent != 40 || r.Overrides != 2 || r.Clients != 7 || r.Err != "" {
+		t.Errorf("got %+v", r)
+	}
+	r = proxyRead{Percent: -1}
+	parseProxyMetrics(strings.NewReader("go_goroutines 5\n"), &r)
+	if r.Err == "" {
+		t.Error("a page without the ramp must be an error")
+	}
+}

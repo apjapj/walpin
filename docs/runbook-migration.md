@@ -66,18 +66,24 @@ proxies too early reads from a cluster its tenant is not on.
 
 1. **Send everything to one side.** `walpin ramp set 100` (or the ramp file and `SIGHUP`), and remove any line that
    fixes a tenant to blue. To end on blue instead: `walpin ramp set 0`, and no tenant fixed to green.
-2. **Ask whether it is safe.** `walpin finish -store-dsn ...` (add `-to blue` to end on blue; `-ramp-file FILE` if the
-   proxies use a ramp file). It changes nothing. It exits 0 when the ramp sends every tenant to that cluster, no pin
-   holds a tenant on the other one, no transaction is in flight there and no drain is running; it exits 3 and names
+2. **Ask whether it is safe.** `walpin finish -store-dsn ... -proxies HOST:PORT,...` (add `-to blue` to end on blue;
+   `-ramp-file FILE` if the proxies use a ramp file). `-proxies` lists every proxy's `-metrics-listen` address. It
+   changes nothing. It exits 0 when the ramp sends every tenant to that cluster, no pin holds a tenant on the other
+   one, no transaction is in flight there, no drain is running, and every proxy runs that ramp; it exits 3 and names
    what is in the way otherwise. Right after the ramp change it says "not yet" until the last pins are released. A
    tenant that never gets there has a reason `walpin progress` shows.
+   **With a ramp file, do not leave `-proxies` out.** A proxy that never loaded the last change (no `SIGHUP`, or
+   another file) sends a tenant back to the other cluster as soon as its pin is released, and without `-proxies` the
+   command cannot see that.
 3. **Freeze the ramp.** From here on nothing may send a tenant back. With the ramp in the store:
    `walpin ramp pause -reason "ending the migration"`. With a ramp file: leave the file alone.
 4. **Move the applications, at your own pace.** Point each one at the cluster's own address, one at a time if you
    like. Sessions through the proxies and sessions straight to the cluster may run side by side: both now reach the
    same cluster. Leave the proxies and runners running until the last application has moved.
-5. **Wait until the proxies are idle.** `walpin_proxy_client_connections` on each proxy's metrics address is the number
-   of clients logged in; it must be 0 on all of them.
+5. **Wait until the proxies are idle.** `walpin finish -proxies ...` prints how many clients are logged in to each
+   proxy; the same number is `walpin_proxy_client_connections` on each proxy's metrics address. It must be 0 on all
+   of them. A client that is still there when its proxy stops gets "connection refused" from then on: an outage for
+   that application, not wrong data.
 6. **Ask again, then stop.** `walpin finish` once more, then stop the proxies (`SIGTERM`), then the runners.
 7. **Clean up, by hand.** walpin does none of this:
    - Replication: `DROP SUBSCRIPTION` on the cluster you ended on, so that it no longer receives from the old one.
@@ -91,16 +97,25 @@ Once an application writes to the cluster directly, going back through walpin is
 this page: the old cluster still receives the writes while replication runs, but nothing checks that it has them
 before a read.
 
-**Tested** on walpin 0.45.0, PostgreSQL 16, 18 and 19, with both store kinds, on one host under a load of about 420
-writes a second with replication stalled 3 seconds in every 8. Steps 1, 2, 4 and 6 were run as written, with half the
-clients moving first and the rest 20 seconds later. Ending on green: 6 runs, 254,469 writes and 508,938 reads, none
-failed, none stale. Going back and ending on blue: 6 runs, 255,179 writes and 510,358 reads, none failed, none stale.
-`walpin finish` said "not yet" straight after the ramp change and yes 1 to 5 seconds later. In a control where clients
-left while every tenant was still on blue, the check said "not yet" and each of the 6 runs had 10,328 to 11,149 stale
-reads, about one read in five, with no error at all.
+**Tested** on walpin 0.45.0, PostgreSQL 16, 18 and 19, with both store kinds, on one host, with two proxies under
+load, a ramp file, and replication stalled 3 seconds in every 8. One run per combination, so 6 runs per line:
 
-**Not tested:** applications with long-lived or pooled connections that keep an old address, a proxy that never read
-the last ramp change (with a ramp file, check each proxy's log for the change), and the clean-up in step 7.
+| What was done | Writes | Result |
+|---|---|---|
+| Steps 1 to 6 as written, ending on green; half the clients move first, the rest 20 seconds later | 242,573 | none failed, no stale read |
+| The same, going back and ending on blue | 245,747 | none failed, no stale read |
+| The same with 16 tenants and 96 clients, about 1,300 to 1,700 writes a second | 892,453 | none failed, no stale read |
+| Clients leave although the check says "not yet" (every tenant still on blue) | 151,334 | none failed; 10,028 to 11,019 stale reads per run, about one read in five |
+| Half the clients never leave and the proxies are stopped | 217,757 | the gauge showed them (4 on each proxy); 29,497 writes failed after the stop; no stale read |
+| One proxy never loads the last ramp change, check asked without `-proxies` | 469,805 in 12 runs | the check said yes; stale reads in 8 of 12 runs, up to 3,583 in one |
+| The same, check asked with `-proxies` | 225,184 | "not yet" every time, naming the proxy |
+| Step 7 while clients write to green: `DROP SUBSCRIPTION`, `DROP SCHEMA walpin CASCADE` on both, sequence step back to 1 | 297,023 | none failed, no stale read; blue went on following green |
+
+`walpin finish` said "not yet" straight after the ramp change and yes 1 to 8 seconds later.
+
+**Not tested:** clients behind a connection pooler such as PgBouncer (clients holding their own connections were);
+dropping the proxy and runner roles and the pin store in step 7; a ramp kept in the store instead of a file; more
+than 16 tenants or about 1,700 writes a second; more than one run per combination.
 
 ## What this runbook does not cover
 
