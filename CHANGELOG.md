@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.46.0 - 2026-12-24
+### Added
+- **Drain mode.** `SIGUSR1` makes a proxy refuse new logins (SQLSTATE 57P03, "this walpin proxy is draining and
+  takes no new connections"), keep serving the clients it has, and stop by itself with status 0 once none has been
+  logged in for two seconds. `/readyz` says "draining"; `walpin_proxy_draining` and
+  `walpin_proxy_drain_refused_logins_total` are new; `walpin finish -proxies` marks a draining proxy. For taking a
+  proxy out of service at the end of a migration without watching the client gauge.
+- `-metrics-token-file` on `walpin proxy` and `walpin run`: `/metrics` then needs `Authorization: Bearer TOKEN`;
+  `/healthz` and `/readyz` stay open. `walpin finish -proxies-token-file` sends it. Still plain HTTP.
+- The release workflow attests the archives, `SHA256SUMS` and the image with signed build provenance
+  (`gh attestation verify`). Not run yet: the release of this version is its first run.
+
+### Changed
+- A refused login tells the client why: `28P01` "password authentication failed for user" for an unknown user or a
+  wrong password, `28000` for a user other than the proxy's own when there is no auth file. Both said only "could not
+  establish connection" before. The proxy's log line and counter are as before.
+
 ## 0.45.0 - 2026-12-23
 ### Changed
 - The proxy rereads `-percent-file` every second by itself (`-percent-file-reread`, `0` for `SIGHUP` only, as

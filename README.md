@@ -6,7 +6,7 @@ LSN-released database pins for gradual PostgreSQL migrations and blue/green spli
 
 <img src="docs/animation/walpin.gif" alt="An animation: walpin sits between an app and two databases, moves tenants from blue to green a few at a time, pins a tenant to blue after a write, and lifts the pin once green has caught up" width="720">
 
-**Version 0.45.0. Working proxy with the dead-proxy guard, SCRAM login and TLS. Early software, not yet for production use: see the [limits](docs/limits.md).**
+**Version 0.46.0. Working proxy with the dead-proxy guard, SCRAM login and TLS. Early software, not yet for production use: see the [limits](docs/limits.md).**
 
 ## The problem
 With two writable clusters replicating to each other, moving a tenant before its
@@ -89,6 +89,8 @@ writes. The two have not been tested against each other.
 | Multi-host pin store (PostgreSQL) | New; run across hosts, one synchronous failover tested; out-of-date server refusal tried under load, on one host. Since 0.44.0 a transaction no longer updates a shared row, and a long transaction on the store server no longer slows it ([measurements](docs/design-inflight-records.md)) |
 | Watching a migration (`walpin progress`, `walpin top`) | Working; see [operating](docs/operating.md) |
 | Ending a migration (`walpin finish`) | Working; see the [migration runbook](docs/runbook-migration.md#6-ending-the-migration) |
+| Draining a proxy (`SIGUSR1`: no new logins, stops when the last client has left) | New in 0.46.0; see [proxy](docs/proxy.md#draining-stop-when-the-last-client-has-left) |
+| A token for `/metrics` (`-metrics-token-file`) | New in 0.46.0; plain HTTP, see [operating](docs/operating.md#metrics) |
 | Preflight check (keys, large objects, sequences, slot WAL, bypassing writers), schema drift, status command, Prometheus metrics (including pin store timings and replication slot backlog) | Working; see [operating](docs/operating.md) |
 | Adding or removing tenants without a restart (`-tenants-file`, `SIGHUP`) | Working |
 | Sample systemd units and Compose file that restart a fenced proxy | Samples to adapt, not a full deployment |

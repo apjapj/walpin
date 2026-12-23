@@ -43,7 +43,8 @@ func run(args []string) int {
 	greenSlot := fs.String("green-slot", "from_green", "slot on green used by blue's subscription")
 	lockTimeout := fs.Duration("lock-timeout", 2*time.Second, "how long a fence waits for a holder's transactions")
 	once := fs.Bool("once", false, "run one pass, then exit with status 1 if it failed")
-	metrics := fs.String("metrics-listen", "", "host:port to serve /metrics, /healthz and /readyz on; no authentication, so keep it private")
+	metrics := fs.String("metrics-listen", "", "host:port to serve /metrics, /healthz and /readyz on, over plain HTTP; give -metrics-token-file or keep it private")
+	metricsToken := fs.String("metrics-token-file", "", "file holding a token that a reader of /metrics must send (Authorization: Bearer TOKEN); /healthz and /readyz stay open")
 	drainAfter := fs.Duration("drain-after", 0, "drain a tenant whose pin has stayed this long though the ramp wants it elsewhere; 0 turns draining off")
 	drainTimeout := fs.Duration("drain-timeout", 10*time.Second, "longest a drain may hold a tenant's new transactions")
 	drainMax := fs.Int("drain-max", 1, "tenants that may drain at once")
@@ -186,7 +187,12 @@ func run(args []string) int {
 		return 0
 	}
 	if *metrics != "" {
-		src := obs.Source{Store: s, Positions: c, Extra: func(w io.Writer) {
+		token, err := metricsTokenOf(*metricsToken)
+		if err != nil {
+			log.Printf("walpin run: %v", err)
+			return 1
+		}
+		src := obs.Source{Store: s, Positions: c, Token: token, Extra: func(w io.Writer) {
 			writeStoreMetrics(w, s)
 			if followed != nil {
 				followed.writeMetrics(w)
@@ -288,7 +294,8 @@ func proxyCmd(args []string) int {
 	tenantMax := fs.Int("tenant-max-conns", 0, "most transactions one tenant may have open at once; more wait. 0 is no limit")
 	tenantWait := fs.Duration("tenant-max-wait", 30*time.Second, "longest a transaction waits for its tenant's place under -tenant-max-conns before it fails")
 	reportState := fs.Bool("report-session-state", false, "count and log what clients leave on a connection between transactions (temporary tables, session advisory locks, LISTEN, SQL PREPARE, WITH HOLD cursors); one more query after every transaction")
-	metrics := fs.String("metrics-listen", "", "host:port to serve /metrics, /healthz and /readyz on; no authentication, so keep it private")
+	metrics := fs.String("metrics-listen", "", "host:port to serve /metrics, /healthz and /readyz on, over plain HTTP; give -metrics-token-file or keep it private")
+	metricsToken := fs.String("metrics-token-file", "", "file holding a token that a reader of /metrics must send (Authorization: Bearer TOKEN); /healthz and /readyz stay open")
 	shutdownTimeout := fs.Duration("shutdown-timeout", 30*time.Second, "on SIGTERM, how long transactions in flight may finish before the proxy exits anyway")
 	lease := fs.Duration("lease-ttl", 10*time.Second, "how long a heartbeat keeps this proxy alive; after that the runner reaps it")
 	maxConns := fs.Int("max-conns", 20, "most connections the proxy keeps to each cluster, shared by all clients")
@@ -427,9 +434,18 @@ func proxyCmd(args []string) int {
 			if ctx.Err() != nil {
 				return errors.New("shutting down")
 			}
+			if p.Draining() {
+				return errors.New("draining")
+			}
 			return nil
 		}
-		src := obs.Source{Store: s, Ready: ready, Extra: func(w io.Writer) {
+		token, err := metricsTokenOf(*metricsToken)
+		if err != nil {
+			log.Printf("walpin proxy: %v", err)
+			p.Close()
+			return 1
+		}
+		src := obs.Source{Store: s, Ready: ready, Token: token, Extra: func(w io.Writer) {
 			p.WriteMetrics(w)
 			writeStoreMetrics(w, s)
 			fmt.Fprintln(w, "# HELP walpin_ramp_percent Share of unpinned tenants sent to green.")
@@ -489,12 +505,43 @@ func proxyCmd(args []string) int {
 		defer t.Stop()
 		reread = t.C
 	}
+	// SIGUSR1 drains: no new logins, and the proxy stops by itself when the last
+	// client has left. empty counts the seconds in a row without a client, so
+	// that a login between the check and the count is not cut off.
+	usr1 := make(chan os.Signal, 1)
+	signal.Notify(usr1, syscall.SIGUSR1)
+	defer signal.Stop(usr1)
+	var drainTick <-chan time.Time
+	empty, lastBusy := 0, -1
 	refused := false
 	for {
 		select {
 		case <-reread:
 			reloadRamp(false)
 			continue
+		case <-usr1:
+			if !p.Draining() {
+				p.Drain()
+				t := time.NewTicker(time.Second)
+				defer t.Stop()
+				drainTick = t.C
+				log.Printf("walpin proxy: draining: new logins are refused; %d clients are logged in; the proxy stops when the last one has left (SIGTERM stops it now)", p.Busy())
+			}
+			continue
+		case <-drainTick:
+			n := p.Busy()
+			if n > 0 {
+				if n != lastBusy {
+					log.Printf("walpin proxy: draining: %d clients left", n)
+				}
+				empty, lastBusy = 0, n
+				continue
+			}
+			if empty++; empty < 2 {
+				continue
+			}
+			log.Printf("walpin proxy: draining: the last client has left")
+			stop()
 		case <-hup:
 			if *tenantsFile != "" || *authFile != "" {
 				if names, err := reload(p, *tenantsFile, *authFile); err != nil {
@@ -541,6 +588,18 @@ func proxyCmd(args []string) int {
 		log.Printf("walpin proxy: transactions still running after %s, exiting anyway; the runner reaps them once the lease expires", *shutdownTimeout)
 		return 1
 	}
+}
+
+// metricsTokenOf reads -metrics-token-file; no file is no token.
+func metricsTokenOf(path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	t, err := obs.ReadToken(path)
+	if err != nil {
+		return "", fmt.Errorf("-metrics-token-file: %w", err)
+	}
+	return t, nil
 }
 
 func readUsers(path string) ([]proxy.User, error) {

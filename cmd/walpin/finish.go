@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apjapj/walpin/internal/obs"
 	"github.com/apjapj/walpin/internal/pin"
 	"github.com/apjapj/walpin/internal/ramp"
 )
@@ -119,16 +120,20 @@ type proxyRead struct {
 	Percent   int    `json:"ramp_percent"`
 	Overrides int    `json:"ramp_overrides"`
 	Clients   int    `json:"client_connections"`
+	Draining  bool   `json:"draining,omitempty"`
 }
 
 // readProxy fetches http://addr/metrics and takes the ramp the proxy runs and
 // the number of clients logged in to it.
-func readProxy(ctx context.Context, addr string) proxyRead {
+func readProxy(ctx context.Context, addr, token string) proxyRead {
 	r := proxyRead{Addr: addr, Percent: -1, Overrides: -1, Clients: -1}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/metrics", nil)
 	if err != nil {
 		r.Err = err.Error()
 		return r
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -136,6 +141,10 @@ func readProxy(ctx context.Context, addr string) proxyRead {
 		return r
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		r.Err = "it wants a token: give -proxies-token-file, the proxy's -metrics-token-file"
+		return r
+	}
 	if resp.StatusCode != http.StatusOK {
 		r.Err = "HTTP " + resp.Status
 		return r
@@ -160,6 +169,8 @@ func parseProxyMetrics(body io.Reader, r *proxyRead) {
 			dst = &r.Overrides
 		case "walpin_proxy_client_connections":
 			dst = &r.Clients
+		case "walpin_proxy_draining":
+			r.Draining = strings.TrimSpace(val) == "1"
 		}
 		if dst != nil {
 			if n, err := strconv.Atoi(strings.TrimSpace(val)); err == nil {
@@ -208,7 +219,11 @@ func proxyChecks(v *finishVerdict, cfg ramp.Config, live int, reads []proxyRead)
 	var per []string
 	for _, r := range reads {
 		if r.Clients >= 0 {
-			per = append(per, fmt.Sprintf("%s %d", r.Addr, r.Clients))
+			one := fmt.Sprintf("%s %d", r.Addr, r.Clients)
+			if r.Draining {
+				one += " draining"
+			}
+			per = append(per, one)
 		}
 	}
 	n := fmt.Sprintf("clients logged in to the proxies: %d (%s)", clients, strings.Join(per, ", "))
@@ -259,7 +274,16 @@ func finishCmd(args []string) int {
 	asJSON := fs.Bool("json", false, "print JSON")
 	wait := fs.Duration("wait", 0, "keep asking, once a second, for up to this long until the answer is yes; 0 asks once")
 	proxies := fs.String("proxies", "", "comma-separated -metrics-listen addresses of every proxy: checks that each runs this ramp, and counts the clients still logged in")
+	proxiesToken := fs.String("proxies-token-file", "", "file holding the token the proxies want for /metrics (their -metrics-token-file)")
 	fs.Parse(args)
+	token := ""
+	if *proxiesToken != "" {
+		var err error
+		if token, err = obs.ReadToken(*proxiesToken); err != nil {
+			fmt.Fprintln(os.Stderr, "walpin finish: -proxies-token-file:", err)
+			return 2
+		}
+	}
 	if *to != "green" && *to != "blue" {
 		fmt.Fprintln(os.Stderr, "walpin finish: -to is green or blue")
 		return 2
@@ -273,7 +297,7 @@ func finishCmd(args []string) int {
 	src, err := f.open(ctx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "walpin finish:", err)
-		fmt.Fprintln(os.Stderr, "usage: walpin finish (-store PATH | -store-dsn DSN) [-to green|blue] [-ramp-file FILE | -percent N] [-proxies HOST:PORT,...] [-wait DURATION] [-json]")
+		fmt.Fprintln(os.Stderr, "usage: walpin finish (-store PATH | -store-dsn DSN) [-to green|blue] [-ramp-file FILE | -percent N] [-proxies HOST:PORT,... [-proxies-token-file FILE]] [-wait DURATION] [-json]")
 		return 2
 	}
 	defer src.close()
@@ -294,7 +318,7 @@ func finishCmd(args []string) int {
 			var reads []proxyRead
 			for _, a := range strings.Split(*proxies, ",") {
 				if a = strings.TrimSpace(a); a != "" {
-					reads = append(reads, readProxy(c, a))
+					reads = append(reads, readProxy(c, a, token))
 				}
 			}
 			live := 0

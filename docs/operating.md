@@ -320,8 +320,15 @@ rendered in Grafana.
 
 ## Metrics
 `walpin proxy` and `walpin run` take `-metrics-listen host:port` and serve
-Prometheus text at `/metrics`. There is no authentication, so bind it to loopback
-or a private network. Metrics are aggregates; no tenant is named.
+Prometheus text at `/metrics`, over plain HTTP. Metrics are aggregates; no tenant is named.
+
+**Who may read them.** Without more, anyone who reaches the port: bind it to loopback or a private network. With
+`-metrics-token-file FILE`, `/metrics` answers only a request that carries `Authorization: Bearer TOKEN` (401
+otherwise); `/healthz` and `/readyz` stay open, for probes that cannot send a header. The file holds one line of at
+least 16 characters, for example from `openssl rand -hex 24`, readable by the walpin user only. Prometheus sends it
+with `authorization: {credentials_file: FILE}` in the scrape job; `walpin finish -proxies` with
+`-proxies-token-file FILE`. The token is read at start. It travels unencrypted: walpin does not serve metrics over
+TLS, so on a network you do not trust put a TLS-terminating proxy in front, or keep the port private.
 
 | Metric | Meaning |
 |---|---|

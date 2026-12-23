@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"io"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/apjapj/walpin/internal/obs"
 	"github.com/apjapj/walpin/internal/pin"
 	"github.com/apjapj/walpin/internal/ramp"
 )
@@ -146,3 +150,31 @@ func TestWaitFinish(t *testing.T) {
 		t.Errorf("a failed read must end the wait: err=%v asked=%d", err, asked)
 	}
 }
+
+// finish reads a proxy that wants a token only with the token, and says what is
+// missing without it. A draining proxy is shown as such.
+func TestReadProxyWithToken(t *testing.T) {
+	const token = "0123456789abcdefTOKEN"
+	src := obs.Source{Token: token, Store: emptyStore{}, Extra: func(w io.Writer) {
+		io.WriteString(w, "walpin_ramp_percent 100\nwalpin_ramp_overrides 0\nwalpin_proxy_client_connections 3\nwalpin_proxy_draining 1\n")
+	}}
+	srv := httptest.NewServer(src.Handler())
+	defer srv.Close()
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	if r := readProxy(context.Background(), addr, ""); !strings.Contains(r.Err, "-proxies-token-file") {
+		t.Errorf("without the token: %+v", r)
+	}
+	r := readProxy(context.Background(), addr, token)
+	if r.Err != "" || r.Percent != 100 || r.Clients != 3 || !r.Draining {
+		t.Errorf("with the token: %+v", r)
+	}
+	v := finishVerdict{Ready: true}
+	proxyChecks(&v, ramp.Config{Percent: 100}, 1, []proxyRead{r})
+	if !v.Ready || !strings.Contains(strings.Join(v.Notes, "\n"), addr+" 3 draining") {
+		t.Errorf("verdict %+v", v)
+	}
+}
+
+type emptyStore struct{}
+
+func (emptyStore) Snapshot(context.Context) (pin.Snapshot, error) { return pin.Snapshot{}, nil }

@@ -33,6 +33,8 @@ type env struct {
 	store   *sqlite.Store
 	path    string
 	c       *pg.Clusters
+	// last is the proxy startProxy started most recently.
+	last *proxy.Proxy
 }
 
 func setup(t *testing.T) *env {
@@ -89,6 +91,7 @@ func (e *env) startProxy(t *testing.T, mutate func(*proxy.Options)) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { p.Close() })
+	e.last = p
 	return p.Addr().String()
 }
 

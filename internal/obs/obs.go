@@ -4,11 +4,14 @@ package obs
 
 import (
 	"context"
+	"crypto/subtle"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/apjapj/walpin/internal/pin"
@@ -96,6 +99,32 @@ type Source struct {
 	Now       func() time.Time
 	// Extra writes more metric lines, for example the proxy's counters.
 	Extra func(w io.Writer)
+	// Token, if set, must be sent to read /metrics: "Authorization: Bearer TOKEN".
+	// /healthz and /readyz stay open; they say ok or why not, nothing else.
+	Token string
+}
+
+// ReadToken reads a token file: one line, at least 16 characters, no spaces.
+func ReadToken(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	t := strings.TrimSpace(string(b))
+	if len(t) < 16 || strings.ContainsAny(t, " \t\r\n") {
+		return "", fmt.Errorf("%s: a token is one line of at least 16 characters without spaces", path)
+	}
+	return t, nil
+}
+
+// authorized compares in constant time, so that the answer's timing does not
+// give the token away a character at a time.
+func (s Source) authorized(r *http.Request) bool {
+	if s.Token == "" {
+		return true
+	}
+	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return ok && subtle.ConstantTimeCompare([]byte(got), []byte(s.Token)) == 1
 }
 
 // Waiting says, for each owner, the largest number of bytes of WAL that a pin's
@@ -315,6 +344,11 @@ func (s Source) Handler() http.Handler {
 		io.WriteString(w, "ok\n")
 	})
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+		if !s.authorized(r) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="walpin metrics"`)
+			http.Error(w, "walpin: /metrics needs the token of -metrics-token-file", http.StatusUnauthorized)
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		var buf bufWriter
@@ -332,8 +366,8 @@ type bufWriter struct{ b []byte }
 
 func (w *bufWriter) Write(p []byte) (int, error) { w.b = append(w.b, p...); return len(p), nil }
 
-// Serve serves the handler on addr until ctx is done. The listener has no
-// authentication, so it should be loopback or a private network.
+// Serve serves the handler on addr until ctx is done, over plain HTTP. Source.Token
+// protects /metrics; without one it should be loopback or a private network.
 func Serve(ctx context.Context, addr string, h http.Handler) (net.Addr, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {

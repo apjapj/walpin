@@ -61,19 +61,30 @@ jobs:
     needs: binaries
     runs-on: ubuntu-latest
     permissions:
-      contents: write   # create the release; this job only
+      contents: write       # create the release; this job only
+      id-token: write       # sign the attestation as this workflow run
+      attestations: write   # store it
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           pattern: bin-*
           merge-multiple: true
-      - name: Checksums and release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Checksums
         run: |
           sha256sum walpin_*.tar.gz > SHA256SUMS
           cat SHA256SUMS
+      # Signed build provenance: who built these files, from which commit, in which workflow run.
+      # Check with: gh attestation verify FILE -R OWNER/REPO. Before the release, so that none is published unsigned.
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            walpin_*.tar.gz
+            SHA256SUMS
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           dev/release/notes.sh "${GITHUB_REF_NAME#v}" > notes.md
           # A pre-release while the software is early. --verify-tag refuses to create the tag from here.
           gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --title "walpin ${GITHUB_REF_NAME#v}" \
@@ -88,7 +99,9 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     permissions:
-      contents: write   # add one file to the release
+      contents: write       # add one file to the release
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -102,9 +115,7 @@ jobs:
         run: |
           go build -trimpath -ldflags='-s -w' -o walpin ./cmd/walpin
           ./walpin -version
-      - name: Package and add to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Package
         run: |
           v=$(tr -d '[:space:]' < VERSION)
           name="walpin_${v}_darwin_arm64"
@@ -114,6 +125,14 @@ jobs:
           # SHA256SUMS is already published, so this file has its own checksum file.
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
           cat "$name.tar.gz.sha256"
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: walpin_*_darwin_arm64.tar.gz
+      - name: Add to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="walpin_$(tr -d '[:space:]' < VERSION)_darwin_arm64"
           gh release upload "$GITHUB_REF_NAME" "$name.tar.gz" "$name.tar.gz.sha256" --clobber
 
   image:
@@ -161,6 +180,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -174,9 +195,21 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: One tag, the version, for both platforms (no "latest")
+        id: manifest
         working-directory: /tmp/digests
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           docker buildx imagetools create -t "$image:${GITHUB_REF_NAME#v}" \
             $(printf "$image@sha256:%s " *)
           docker buildx imagetools inspect "$image:${GITHUB_REF_NAME#v}"
+          digest=$(docker buildx imagetools inspect "$image:${GITHUB_REF_NAME#v}" --format '{{json .Manifest}}' | jq -r .digest)
+          case $digest in sha256:*) ;; *) echo "no digest for the image: $digest" >&2; exit 1;; esac
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      # Signed build provenance for the image, kept in the registry beside it.
+      # Check with: gh attestation verify oci://ghcr.io/OWNER/REPO:X.Y.Z -R OWNER/REPO
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ steps.manifest.outputs.image }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
+          push-to-registry: true

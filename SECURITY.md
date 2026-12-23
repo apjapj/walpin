@@ -42,7 +42,8 @@ configuration.
   address needs an auth file and TLS. TLS is server-side only.
 - Encryption from walpin to the clusters and the store is whatever the connection
   strings ask for. Use `sslmode=verify-full` across networks you do not trust.
-- `-metrics-listen` has **no authentication**. Keep it on a private address.
+- `-metrics-listen` is plain HTTP. `-metrics-token-file` makes `/metrics` ask for a bearer token; without it there
+  is no authentication. Either way keep it on a private address: the token is sent unencrypted.
 - Pass passwords in environment variables or a `.pgpass` file, not in flags,
   which other users of the host can see.
 - The auth file may hold plain-text passwords. Prefer SCRAM secrets, and restrict

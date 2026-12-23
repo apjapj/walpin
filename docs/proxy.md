@@ -49,6 +49,7 @@ walpin proxy -store /var/lib/walpin/pins.db -tenants acme,globex \
 | `-percent-file-reread` | `1s` | How often the proxy rereads `-percent-file` by itself; `0` rereads on `SIGHUP` only |
 | `-ramp-store` | off | Follow the [ramp kept in the PostgreSQL pin store](#one-ramp-for-every-proxy--ramp-store) instead |
 | `-shutdown-timeout` | 30s | On `SIGTERM`, how long transactions in flight may finish before the proxy exits anyway |
+| `-metrics-token-file` | none | A file holding a token that a reader of `/metrics` must send, see [operating](operating.md#metrics) |
 | `-migration-id` | `default` | Seed that spreads tenants over the ramp |
 | `-min-hold` | 0 | Minimum pin time. The runner must use the same value |
 | `-listen` | `127.0.0.1:6432` | `host:port`. Anything but loopback needs `-auth-file` and TLS |
@@ -216,6 +217,22 @@ exits when the last one is gone. `-shutdown-timeout` bounds the wait: after it t
 proxy exits with status 1 and the records of transactions still running stay in
 the store, for the [reaper](reaper.md) to clear once the lease runs out. Clients
 that retry on 57P01 and connect to another proxy lose nothing.
+
+### Draining: stop when the last client has left
+`SIGUSR1` puts the proxy into drain mode, for taking it out of service without ending anyone's session:
+
+- A new login is refused with SQLSTATE 57P03 and "this walpin proxy is draining and takes no new connections".
+- Clients already logged in keep working, transaction after transaction, for as long as they stay.
+- `/readyz` answers "not ready: draining", so a load balancer stops sending new clients.
+- When no client has been logged in for two seconds, the proxy stops by itself, with exit status 0.
+
+`walpin_proxy_draining` is 1 meanwhile, `walpin_proxy_drain_refused_logins_total` counts the refused logins, and the
+log says how many clients are left each time the number changes. Drain mode cannot be undone: start the proxy again
+to take logins. `SIGTERM` still stops a draining proxy at once, as above. In a container:
+`docker kill --signal USR1 NAME`.
+
+Drain a proxy only when its clients have somewhere else to log in: another proxy, or at the
+[end of a migration](runbook-migration.md#6-ending-the-migration) the cluster itself.
 
 ## Changing the ramp
 Start with `-percent-file /etc/walpin/ramp` instead of `-percent`. The file holds
@@ -854,6 +871,10 @@ health code; the suites passed on it. v0.2.0 replaced `Backend.Acquire` with `Ba
 ## Limits
 Early software, not yet for production use: see [limits](limits.md) and
 [production readiness](production-readiness.md) before it meets real data.
+- A refused login tells the client why in PostgreSQL's terms: `28P01` "password authentication failed for user" for an
+  unknown user or a wrong password (the two read the same, as with PostgreSQL), `28000` for a user who may not use the
+  tenant or, without an auth file, any user but the proxy's own. Before 0.46.0 the first and the last said only
+  "could not establish connection".
 - Logins are SCRAM-SHA-256 only, from a file read at start and on `SIGHUP`. A client
   certificate can be required as well, but not used as the login. No LDAP or `auth_query`.
 - A user may reach every tenant unless the auth file [limits it](#limiting-a-user-to-some-tenants); the limit is on the name used at login, not on rows.

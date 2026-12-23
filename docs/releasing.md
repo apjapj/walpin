@@ -35,12 +35,23 @@ The workflow refuses a tag that is not `v` plus the `VERSION` file, or that has 
 ## After the release (by the maintainer)
 - The first push of an image creates a **private** package. Make it public in the repository's package settings if you want anyone to pull it. walpin does not do that.
 - Check from outside: download an archive, `sha256sum -c SHA256SUMS`, run `walpin -version`; `docker run --rm ghcr.io/apjapj/walpin:X.Y.Z -version`.
+- Check who built it: `gh attestation verify walpin_X.Y.Z_linux_amd64.tar.gz -R apjapj/walpin` and
+  `gh attestation verify oci://ghcr.io/apjapj/walpin:X.Y.Z -R apjapj/walpin`.
+
+## Signed build provenance
+The `release`, `binary-macos` and `image-manifest` jobs attest what they publish with
+[`actions/attest-build-provenance`](https://github.com/actions/attest-build-provenance): a statement, signed through
+Sigstore with the workflow run's own short-lived identity (no key is kept anywhere), that says which repository,
+commit and workflow run built each archive, `SHA256SUMS` and the image. The archives are attested before the release
+is created, so none is published without it. `gh attestation verify` checks a file or the image against it; a file
+built elsewhere, or changed afterwards, fails.
 
 ## Undoing a release
 Delete the GitHub release and the tag (`git push github :refs/tags/vX.Y.Z`), and delete the image version in the package settings. A tag that was already pulled by someone is not recalled: publish a new version instead.
 
 ## Not done
 - The workflow first ran for 0.44.0.
-- Binaries and the image are **not signed**, and there is no build provenance attestation. Checksums only prove the download was not damaged, not who built it. Signing (for example cosign keyless, or GitHub's artifact attestations) is an open choice.
+- The attestation steps were added after 0.45.0 and **have not run**: the next tag is their first run. Releases up to 0.45.0 have checksums only, which prove the download was not damaged, not who built it.
+- There is no SBOM, and no separate cosign signature beside the attestations.
 - The action versions are pinned by major version, not by commit.
 - Windows is not built. Neither is darwin/amd64 (Intel Macs): the proxy library, pg-proxy v0.2.0, uses `syscall.TCP_KEEPCNT`, which Go's `syscall` package does not define for that platform; the first run of the workflow failed on it. Use the container image there.

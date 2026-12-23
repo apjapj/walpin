@@ -84,7 +84,12 @@ proxies too early reads from a cluster its tenant is not on.
    proxy; the same number is `walpin_proxy_client_connections` on each proxy's metrics address. It must be 0 on all
    of them. A client that is still there when its proxy stops gets "connection refused" from then on: an outage for
    that application, not wrong data.
-6. **Ask again, then stop.** `walpin finish` once more, then stop the proxies (`SIGTERM`), then the runners.
+   Instead of watching the number, you can send each proxy `SIGUSR1` once the applications have been repointed: it
+   then refuses new logins, keeps serving the clients it has, and stops by itself when the last one has left
+   ([draining](proxy.md#draining-stop-when-the-last-client-has-left)). An application that was not repointed gets a
+   clear refusal at its next login instead of a working connection, so do this only after step 4.
+6. **Ask again, then stop.** `walpin finish` once more, then stop the proxies that still run (`SIGTERM`), then the
+   runners.
 7. **Clean up, by hand.** walpin does none of this:
    - Replication: `DROP SUBSCRIPTION` on the cluster you ended on, so that it no longer receives from the old one.
      Keep the other direction for as long as you want the old cluster to follow as a copy; drop it when you retire

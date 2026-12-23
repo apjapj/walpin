@@ -87,14 +87,17 @@ type Proxy struct {
 	// the proxy's own role. loggedLocal keeps that to one log line per user.
 	failedLocal atomic.Uint64
 	loggedLocal onceLog
-	fenced      chan struct{}
-	stopBeat    context.CancelFunc
-	server      *server.Server
-	sessions    *registry
-	backends    []*pgbackend.Runtime
-	done        chan error
-	once        sync.Once
-	refusal     sync.Once
+	// draining is set by Drain: no new logins; clients already in stay.
+	draining     atomic.Bool
+	drainRefused atomic.Uint64
+	fenced       chan struct{}
+	stopBeat     context.CancelFunc
+	server       *server.Server
+	sessions     *registry
+	backends     []*pgbackend.Runtime
+	done         chan error
+	once         sync.Once
+	refusal      sync.Once
 }
 
 // refuse marks the proxy as refused for good and says why, once.
@@ -213,7 +216,7 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 	login := localUser(user, func(asked string) {
 		p.failedLocal.Add(1)
 		if o.Logf != nil && p.loggedLocal.first(asked) {
-			o.Logf("login as user %.64q refused: without an auth file a client must log in as %q, the user the proxy connects to the clusters with. The client is told only \"could not establish connection\" (logged once per user)", asked, user)
+			o.Logf("login as user %.64q refused: without an auth file a client must log in as %q, the user the proxy connects to the clusters with (logged once per user)", asked, user)
 		}
 	})
 	if len(o.Users) > 0 {
@@ -228,7 +231,7 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 		StartupTimeout:             10 * time.Second,
 		MaxPendingConnections:      o.MaxPendingLogins,
 		Admission:                  admission{Admission: limiter.New(limiter.Params{GlobalLimit: o.MaxClientConns, DefaultServiceMax: o.MaxClientConns}), inv: inv},
-		Authenticate:               inv.checkSettings(login, o.AllowIgnoredSettings),
+		Authenticate:               inv.checkSettings(p.gate(login), o.AllowIgnoredSettings),
 		TLSConfig:                  o.TLS,
 		RequireTLS:                 o.TLS != nil,
 		Sessions:                   p.sessions,
@@ -292,6 +295,47 @@ func (p *Proxy) WriteMetrics(w io.Writer) {
 	fmt.Fprintln(w, "# HELP walpin_proxy_failed_logins_total Logins that failed the user check: unknown user or wrong password, or without an auth file a user other than the proxy's own.")
 	fmt.Fprintln(w, "# TYPE walpin_proxy_failed_logins_total counter")
 	fmt.Fprintf(w, "walpin_proxy_failed_logins_total %d\n", failed)
+	draining := 0
+	if p.draining.Load() {
+		draining = 1
+	}
+	fmt.Fprintln(w, "# HELP walpin_proxy_draining 1 while the proxy drains: it refuses new logins and stops when the last client has left.")
+	fmt.Fprintln(w, "# TYPE walpin_proxy_draining gauge")
+	fmt.Fprintf(w, "walpin_proxy_draining %d\n", draining)
+	fmt.Fprintln(w, "# HELP walpin_proxy_drain_refused_logins_total Logins refused because the proxy was draining.")
+	fmt.Fprintln(w, "# TYPE walpin_proxy_drain_refused_logins_total counter")
+	fmt.Fprintf(w, "walpin_proxy_drain_refused_logins_total %d\n", p.drainRefused.Load())
+}
+
+// gate refuses every login while the proxy drains, and says so to the client.
+func (p *Proxy) gate(login authFunc) authFunc {
+	return func(ctx context.Context, r listener.StartupRequest, res listener.StartupResult[server.ResolvedStartup], ex protocol.Exchange) (listener.AuthenticationResult, error) {
+		if !p.draining.Load() {
+			return login(ctx, r, res, ex)
+		}
+		p.drainRefused.Add(1)
+		// 57P03 is cannot_connect_now, what PostgreSQL answers while it shuts down.
+		_ = ex.Send(&pgproto3.ErrorResponse{Severity: "FATAL", SeverityUnlocalized: "FATAL", Code: "57P03",
+			Message: "this walpin proxy is draining and takes no new connections",
+			Hint:    "Connect to the database directly, or to a proxy that is not draining."})
+		return listener.AuthenticationResult{}, listener.ErrAuthenticationFailed
+	}
+}
+
+// Drain makes the proxy refuse new logins from now on. Clients already logged in
+// keep working until they leave; Busy says how many are left. It cannot be undone.
+func (p *Proxy) Drain() { p.draining.Store(true) }
+
+// Draining says whether Drain was called.
+func (p *Proxy) Draining() bool { return p.draining.Load() }
+
+// Busy is the number of clients logged in, plus logins that passed the check and
+// are not yet counted as clients.
+func (p *Proxy) Busy() int {
+	p.inv.pendingMu.Lock()
+	n := len(p.inv.pending)
+	p.inv.pendingMu.Unlock()
+	return n + int(p.inv.stats.clients.Load())
 }
 
 // Fenced is closed if the pin store condemned this proxy or a cluster refused it.
@@ -466,11 +510,18 @@ func (l *logins) login(ctx context.Context, r listener.StartupRequest, res liste
 	}
 	set := l.sets.Load()
 	if err := set.static.Authenticate(ctx, r.User, res.LogicalDatabase, ex); err != nil {
-		// The client is told only "could not establish connection", so the
-		// reason has to be in the proxy's log.
 		l.failed.Add(1)
 		if l.logged.first("fail\x00" + r.User) {
-			l.logf("login as user %.64q for tenant %.64q failed: %v. The proxy knows the users of its auth file. The client is told only \"could not establish connection\" (logged once per user)", r.User, res.LogicalDatabase, err)
+			l.logf("login as user %.64q for tenant %.64q failed: %v. The proxy knows the users of its auth file (logged once per user)", r.User, res.LogicalDatabase, err)
+		}
+		// The library would tell the client only "could not establish
+		// connection". Say what PostgreSQL says, which, like PostgreSQL, does not
+		// tell an unknown user from a wrong password. Not after an error of the
+		// connection itself: there is nobody to tell.
+		if errors.Is(err, listener.ErrInvalidCredentials) {
+			_ = ex.Send(&pgproto3.ErrorResponse{Severity: "FATAL", SeverityUnlocalized: "FATAL", Code: "28P01",
+				Message: fmt.Sprintf("password authentication failed for user %.64q", r.User),
+				Hint:    "walpin checks the user and password against its own auth file, not the database's."})
 		}
 		return listener.AuthenticationResult{}, err
 	}
@@ -525,11 +576,15 @@ func (p *Proxy) Reload(tenants []string, users []User) error {
 // localUser accepts only the role the proxy itself runs as. It is a stopgap
 // until real authentication exists, so it is paired with the loopback check.
 func localUser(user string, refused func(asked string)) func(context.Context, listener.StartupRequest, listener.StartupResult[server.ResolvedStartup], protocol.Exchange) (listener.AuthenticationResult, error) {
-	return func(_ context.Context, r listener.StartupRequest, _ listener.StartupResult[server.ResolvedStartup], _ protocol.Exchange) (listener.AuthenticationResult, error) {
+	return func(_ context.Context, r listener.StartupRequest, _ listener.StartupResult[server.ResolvedStartup], ex protocol.Exchange) (listener.AuthenticationResult, error) {
 		if r.User != user {
 			if refused != nil {
 				refused(r.User)
 			}
+			// The accepted user is not named: this listener has no password.
+			_ = ex.Send(&pgproto3.ErrorResponse{Severity: "FATAL", SeverityUnlocalized: "FATAL", Code: "28000",
+				Message: fmt.Sprintf("user %.64q may not log in to this walpin proxy", r.User),
+				Hint:    "The proxy runs without an auth file, so it accepts one user only: the one it connects to the databases with. Its log names it."})
 			return listener.AuthenticationResult{}, errors.New("client role must match the proxy's role")
 		}
 		if r.Options.PassthroughUser {

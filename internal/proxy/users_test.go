@@ -2,10 +2,15 @@ package proxy
 
 import (
 	"context"
-	"github.com/DataDog/pg-proxy/pkg/listener"
-	"github.com/DataDog/pg-proxy/pkg/server"
+	"errors"
+	"io"
 	"strings"
 	"testing"
+
+	"github.com/DataDog/pg-proxy/pkg/listener"
+	"github.com/DataDog/pg-proxy/pkg/protocol"
+	"github.com/DataDog/pg-proxy/pkg/server"
+	"github.com/jackc/pgx/v5/pgproto3"
 )
 
 const scramVerifier = "SCRAM-SHA-256$4096:c2FsdHNhbHRzYWx0c2FsdA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" // pragma: allowlist-secret gitleaks:allow (a made-up verifier)
@@ -112,7 +117,8 @@ func TestLoginsRefuseUnknownTenant(t *testing.T) {
 func TestLocalUserReportsRefusal(t *testing.T) {
 	var asked []string
 	login := localUser("walpin_proxy", func(u string) { asked = append(asked, u) })
-	if _, err := login(context.Background(), listener.StartupRequest{User: "app"}, listener.StartupResult[server.ResolvedStartup]{}, nil); err == nil {
+	sent := &sentMessages{}
+	if _, err := login(context.Background(), listener.StartupRequest{User: "app"}, listener.StartupResult[server.ResolvedStartup]{}, sent); err == nil {
 		t.Fatal("another user must be refused")
 	}
 	if res, err := login(context.Background(), listener.StartupRequest{User: "walpin_proxy"}, listener.StartupResult[server.ResolvedStartup]{}, nil); err != nil || res.Service != "walpin_proxy" {
@@ -120,5 +126,41 @@ func TestLocalUserReportsRefusal(t *testing.T) {
 	}
 	if len(asked) != 1 || asked[0] != "app" {
 		t.Fatalf("reported %v, want only app", asked)
+	}
+	// The client is told why, without the name of the user that would get in.
+	if len(sent.errs) != 1 || sent.errs[0].Code != "28000" || !strings.Contains(sent.errs[0].Message, `"app"`) ||
+		strings.Contains(sent.errs[0].Message+sent.errs[0].Hint, "walpin_proxy\"") {
+		t.Fatalf("told the client %+v", sent.errs)
+	}
+}
+
+// sentMessages records the errors a login sent to its client.
+type sentMessages struct{ errs []*pgproto3.ErrorResponse }
+
+func (s *sentMessages) Send(m pgproto3.BackendMessage) error {
+	if e, ok := m.(*pgproto3.ErrorResponse); ok {
+		s.errs = append(s.errs, e)
+	}
+	return nil
+}
+func (s *sentMessages) Receive() (pgproto3.FrontendMessage, error) { return nil, io.EOF }
+
+func TestGateRefusesWhileDraining(t *testing.T) {
+	p := &Proxy{}
+	calls := 0
+	login := p.gate(func(context.Context, listener.StartupRequest, listener.StartupResult[server.ResolvedStartup], protocol.Exchange) (listener.AuthenticationResult, error) {
+		calls++
+		return listener.AuthenticationResult{Service: "app"}, nil
+	})
+	sent := &sentMessages{}
+	if _, err := login(context.Background(), listener.StartupRequest{User: "app"}, listener.StartupResult[server.ResolvedStartup]{}, sent); err != nil || calls != 1 {
+		t.Fatalf("not draining: %v, %d calls", err, calls)
+	}
+	p.Drain()
+	if _, err := login(context.Background(), listener.StartupRequest{User: "app"}, listener.StartupResult[server.ResolvedStartup]{}, sent); !errors.Is(err, listener.ErrAuthenticationFailed) || calls != 1 {
+		t.Fatalf("draining: %v, %d calls: the login check must not run", err, calls)
+	}
+	if len(sent.errs) != 1 || sent.errs[0].Code != "57P03" || p.drainRefused.Load() != 1 {
+		t.Fatalf("told the client %+v, counted %d", sent.errs, p.drainRefused.Load())
 	}
 }

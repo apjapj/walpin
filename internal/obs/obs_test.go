@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -88,5 +90,41 @@ func TestHealthAndReadiness(t *testing.T) {
 	Source{}.Handler().ServeHTTP(never, httptest.NewRequest("GET", "/readyz", nil))
 	if never.Code != 200 {
 		t.Fatalf("without Ready: %d", never.Code)
+	}
+}
+
+// With a token, /metrics answers only a reader that sends it; health and
+// readiness stay open for probes.
+func TestMetricsToken(t *testing.T) {
+	const token = "0123456789abcdefTOKEN"
+	h := Source{Token: token, Store: fakeStore{}}.Handler()
+	get := func(path, auth string) int {
+		r := httptest.NewRequest("GET", path, nil)
+		if auth != "" {
+			r.Header.Set("Authorization", auth)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	for auth, want := range map[string]int{"": 401, "Bearer wrong-token-000000000": 401, "Bearer " + token + "x": 401,
+		"Basic " + token: 401, token: 401, "Bearer " + token: 200} {
+		if got := get("/metrics", auth); got != want {
+			t.Errorf("/metrics with Authorization %q: %d, want %d", auth, got, want)
+		}
+	}
+	if get("/healthz", "") != 200 || get("/readyz", "") != 200 {
+		t.Error("health and readiness must not need the token")
+	}
+	dir := t.TempDir()
+	for content, ok := range map[string]bool{token + "\n": true, "short\n": false, "two words that are long enough\n": false, "": false} {
+		p := filepath.Join(dir, "t")
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReadToken(p)
+		if (err == nil) != ok || (ok && got != token) {
+			t.Errorf("token file %q: %q, %v", content, got, err)
+		}
 	}
 }
