@@ -112,6 +112,10 @@ load and replication stalled 3 seconds in every 8. The ramp was a file unless th
 | The same with 32 tenants and 256 clients, up to about 1,700 writes a second | 6 | 897,290 | none failed, no stale read |
 | The ramp kept in the store, paused, and a change tried while paused (PostgreSQL store) | 9 | 397,019 | the change was refused; none failed, no stale read |
 | Clients behind PgBouncer in transaction pooling mode, repointed to green | 18 | 775,405 | none failed, no stale read |
+| Clients behind PgBouncer in session pooling mode | 6 | 225,344 | the reload moved nobody: the gauge showed all 16 clients until the proxies stopped; 17 writes and 79 reads failed at the stop, then the clients reconnected to green; no stale read |
+| Steps 1 to 6 with clusters and store on one host and proxies, runners and clients on another | 24 | 922,438 | none failed, no stale read |
+| 32 tenants and 512 clients without pause, data in memory, SQLite store: 1,061 to 1,486 writes a second through the proxies | 3 | 5,131,577 | none failed, no stale read |
+| The same with the PostgreSQL store: 1,158 to 3,314 writes a second through the proxies | 3 | 4,291,313 | the check said "not yet" for longer (17 seconds once, more than 25 asks twice) while drains ran; 105 writes failed on pin store timeouts in 2 runs; stale reads only in the 2 runs where clients left before the check said yes |
 | Clients leave although the check says "not yet" (every tenant still on blue) | 6 | 151,334 | none failed; 10,028 to 11,019 stale reads per run, about one read in five |
 | Half the clients never leave and the proxies are stopped | 6 | 217,757 | the gauge showed them (4 on each proxy); 29,497 writes failed after the stop; no stale read |
 | One proxy is never signalled after the last ramp change; it rereads the file by itself | 6 | 227,694 | the check with `-proxies` said yes; none failed, no stale read |
@@ -124,8 +128,16 @@ load and replication stalled 3 seconds in every 8. The ramp was a file unless th
 256 clients, 18 earlier runs took up to 15 seconds; two of them lost writes after the clients had left the proxies,
 because the test's database container ran out of shared memory (64 MB); the 6 runs above gave it 1 GB.
 
-**Not tested:** loads above about 1,700 writes a second; PgBouncer in session pooling mode; proxies and clusters on
-separate hosts.
+The two lines with 512 clients kept the data directories in memory and checked each read against the tenant's last
+confirmed write only, so they show walpin's own rate and not a real disk. The same clients connected straight to
+green wrote 31,108 to 45,438 rows a second. A refused login (a client using another user than the proxy's, without
+an auth file) was logged and counted by the proxy in 6 of 6 runs.
+
+With PgBouncer in session pooling mode, repointing and reloading is not enough: the applications' sessions have
+to end first, and the proxies should stop only when the gauge reads 0. How to end those sessions without errors
+was not tested.
+
+**Not tested:** the 512-client load on real disks; proxies on more than one host; a slow or lossy network.
 
 ## What this runbook does not cover
 
