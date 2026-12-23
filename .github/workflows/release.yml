@@ -1,6 +1,6 @@
 # Publishes a release when a version tag is pushed: binaries with checksums, and a container image on ghcr.io.
 # A tag vX.Y.Z must equal the VERSION file and have a CHANGELOG section (dev/release/check-version.sh). Nothing is published as "latest".
-# See docs/releasing.md. Not run yet: the first tag is the first run.
+# See docs/releasing.md.
 name: release
 on:
   push:
@@ -26,8 +26,8 @@ jobs:
           # The Linux builds run on the oldest runner image, so that the binary needs the oldest glibc.
           - {os: ubuntu-22.04, goos: linux, goarch: amd64}
           - {os: ubuntu-22.04-arm, goos: linux, goarch: arm64}
-          - {os: macos-latest, goos: darwin, goarch: arm64}
-          # No darwin/amd64: pg-proxy v0.2.0 uses syscall.TCP_KEEPCNT, which Go does not define there.
+          # The macOS binary is built after the release exists (job binary-macos), so that a missing macOS runner
+          # does not hold the release back.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -78,6 +78,43 @@ jobs:
           # A pre-release while the software is early. --verify-tag refuses to create the tag from here.
           gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --title "walpin ${GITHUB_REF_NAME#v}" \
             --notes-file notes.md walpin_*.tar.gz SHA256SUMS
+
+  # Added to the release afterwards. GitHub's macOS arm64 runners are sometimes not available: for 0.45.0 the job was
+  # cancelled twice, unacquired, and with it the whole release. If this job fails, the release is there without the
+  # macOS binary; run the job again to add it.
+  # No darwin/amd64: pg-proxy v0.2.0 uses syscall.TCP_KEEPCNT, which Go does not define there.
+  binary-macos:
+    needs: release
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write   # add one file to the release
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build
+        env:
+          CGO_ENABLED: '1'
+          GOOS: darwin
+          GOARCH: arm64
+        run: |
+          go build -trimpath -ldflags='-s -w' -o walpin ./cmd/walpin
+          ./walpin -version
+      - name: Package and add to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(tr -d '[:space:]' < VERSION)
+          name="walpin_${v}_darwin_arm64"
+          mkdir "$name"
+          cp walpin LICENSE NOTICE README.md "$name"/
+          tar -czf "$name.tar.gz" "$name"
+          # SHA256SUMS is already published, so this file has its own checksum file.
+          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          cat "$name.tar.gz.sha256"
+          gh release upload "$GITHUB_REF_NAME" "$name.tar.gz" "$name.tar.gz.sha256" --clobber
 
   image:
     needs: check

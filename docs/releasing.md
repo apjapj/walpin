@@ -2,7 +2,7 @@
 
 A release is a version tag on GitHub. The workflow [`.github/workflows/release.yml`](../.github/workflows/release.yml) then publishes:
 
-- a GitHub **pre-release** with `walpin_X.Y.Z_linux_{amd64,arm64}.tar.gz` and `walpin_X.Y.Z_darwin_arm64.tar.gz` (the binary, `LICENSE`, `NOTICE`, `README.md`) and `SHA256SUMS`;
+- a GitHub **pre-release** with `walpin_X.Y.Z_linux_{amd64,arm64}.tar.gz` (the binary, `LICENSE`, `NOTICE`, `README.md`) and `SHA256SUMS`, and, when GitHub has a macOS runner free, `walpin_X.Y.Z_darwin_arm64.tar.gz` with its own `.sha256` file;
 - a container image `ghcr.io/apjapj/walpin:X.Y.Z` for `linux/amd64` and `linux/arm64`.
 
 There is **no `latest` tag** of the image and no moving tag: a version is the only way to name it. The release notes start with "Early software. Not yet for production use."
@@ -27,8 +27,9 @@ The workflow refuses a tag that is not `v` plus the `VERSION` file, or that has 
 | Job | What |
 |---|---|
 | `check` | the tag matches `VERSION` and `CHANGELOG.md`; `dev/test-all.sh` |
-| `binaries` | builds with cgo (the SQL parser is C) on a native runner for each of linux/amd64, linux/arm64, darwin/arm64. Linux builds run on the oldest runner image so that the binary needs the oldest C library (the build tested here needs glibc 2.34 or newer). A native build is run once with `-version` |
+| `binaries` | builds with cgo (the SQL parser is C) on a native runner for each of linux/amd64 and linux/arm64. Linux builds run on the oldest runner image so that the binary needs the oldest C library (the build tested here needs glibc 2.34 or newer). A native build is run once with `-version` |
 | `release` | writes `SHA256SUMS`, the notes ([`dev/release/notes.sh`](../dev/release/notes.sh)) and creates the pre-release; only this job may write to the repository |
+| `binary-macos` | after the release exists: builds darwin/arm64 and adds the archive and a `.sha256` file to it. For 0.45.0 GitHub gave the macOS job no runner, twice, and that cancelled the whole release; since then the release does not wait for it. If this job fails, run it again from the run's page to add the binary. This job has not run in this form yet |
 | `image`, `image-manifest` | builds [`deploy/walpin/Dockerfile`](../deploy/walpin/Dockerfile) once per platform on a native runner, pushes by digest, then joins the two into one tag, `X.Y.Z` |
 
 ## After the release (by the maintainer)
@@ -39,7 +40,7 @@ The workflow refuses a tag that is not `v` plus the `VERSION` file, or that has 
 Delete the GitHub release and the tag (`git push github :refs/tags/vX.Y.Z`), and delete the image version in the package settings. A tag that was already pulled by someone is not recalled: publish a new version instead.
 
 ## Not done
-- The workflow has **not run**: the first tag is its first run. The steps that can run in a container (check-version, notes, the Linux/amd64 build, packaging, checksums) were run locally, and the image was built for linux/amd64 from the Dockerfile and run (`-version`, user `walpin` uid 10001, `init` of a SQLite store in `/var/lib/walpin`, 165 MB); the macOS and arm64 builds, the registry login, push by digest, manifest merge and the linux/arm64 image were not.
+- The workflow first ran for 0.44.0.
 - Binaries and the image are **not signed**, and there is no build provenance attestation. Checksums only prove the download was not damaged, not who built it. Signing (for example cosign keyless, or GitHub's artifact attestations) is an open choice.
 - The action versions are pinned by major version, not by commit.
 - Windows is not built. Neither is darwin/amd64 (Intel Macs): the proxy library, pg-proxy v0.2.0, uses `syscall.TCP_KEEPCNT`, which Go's `syscall` package does not define for that platform; the first run of the workflow failed on it. Use the container image there.
