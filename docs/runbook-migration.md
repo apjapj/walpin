@@ -11,7 +11,7 @@ for a new walpin version the [upgrade runbook](runbook-upgrade.md).
 2. The guard and the roles on both clusters, a pin store, `walpin init` ([README](../README.md#running-it)). More than one
    proxy host needs the PostgreSQL store, in a database of its own, with `min_wal_size` of 1 GB or more
    ([pin stores](pin-store.md)).
-3. `walpin check -proxy-role walpin_proxy`: fix every failure, read every warning and note ([operating](operating.md)).
+3. `walpin check -proxy-role walpin_proxy -runner-role walpin_runner`: fix every failure, read every warning and note ([operating](operating.md)).
 4. `walpin drift` and `walpin sequences`: the schemas match and the sequences cannot collide.
 5. `walpin plan -tenants-file tenants.txt -steps 1,5,25,50,100`: which tenants each step moves. Keep the output.
 6. Alerts and the dashboard loaded ([operating](operating.md#dashboard-and-alerts)); someone knows the
@@ -70,10 +70,10 @@ proxies too early reads from a cluster its tenant is not on.
    `-ramp-file FILE` if the proxies use a ramp file). `-proxies` lists every proxy's `-metrics-listen` address. It
    changes nothing. It exits 0 when the ramp sends every tenant to that cluster, no pin holds a tenant on the other
    one, no transaction is in flight there, no drain is running, and every proxy runs that ramp; it exits 3 and names
-   what is in the way otherwise. Right after the ramp change it says "not yet" until the last pins are released. A
-   tenant that never gets there has a reason `walpin progress` shows.
-   **With a ramp file, do not leave `-proxies` out.** A proxy that never loaded the last change (no `SIGHUP`, or
-   another file) sends a tenant back to the other cluster as soon as its pin is released, and without `-proxies` the
+   what is in the way otherwise. Right after the ramp change it says "not yet" until the last pins are released;
+   `-wait 2m` keeps asking until it is yes. A tenant that never gets there has a reason `walpin progress` shows.
+   **With a ramp file, do not leave `-proxies` out.** Proxies reread the file every second, but one started with
+   `-percent-file-reread 0`, one from before 0.45.0 that missed its `SIGHUP`, or one reading another file sends a tenant back to the other cluster as soon as its pin is released, and without `-proxies` the
    command cannot see that.
 3. **Freeze the ramp.** From here on nothing may send a tenant back. With the ramp in the store:
    `walpin ramp pause -reason "ending the migration"`. With a ramp file: leave the file alone.
@@ -89,7 +89,10 @@ proxies too early reads from a cluster its tenant is not on.
    - Replication: `DROP SUBSCRIPTION` on the cluster you ended on, so that it no longer receives from the old one.
      Keep the other direction for as long as you want the old cluster to follow as a copy; drop it when you retire
      that cluster.
-   - `DROP SCHEMA walpin CASCADE` on both clusters removes the guard; then the proxy and runner roles.
+   - The guard and the roles: run [`deploy/sql/cleanup.sql`](../deploy/sql/cleanup.sql) as a superuser on both
+     clusters, in each database where `guard.sql` was run. It drops the `walpin` schema, takes away the privileges you
+     granted `walpin_proxy` on your tables, and drops both roles. A plain `DROP ROLE walpin_proxy` fails while those
+     privileges exist. If a role owns anything, the file stops and changes nothing.
    - The pin store: drop its database, or delete the SQLite file.
    - Sequences keep the step of 2 that `walpin sequences` gave them. That is harmless; change it back if you want to.
 
@@ -98,24 +101,31 @@ this page: the old cluster still receives the writes while replication runs, but
 before a read.
 
 **Tested** on walpin 0.45.0, PostgreSQL 16, 18 and 19, with both store kinds, on one host, with two proxies under
-load, a ramp file, and replication stalled 3 seconds in every 8. One run per combination, so 6 runs per line:
+load and replication stalled 3 seconds in every 8. The ramp was a file unless the line says otherwise:
 
-| What was done | Writes | Result |
-|---|---|---|
-| Steps 1 to 6 as written, ending on green; half the clients move first, the rest 20 seconds later | 242,573 | none failed, no stale read |
-| The same, going back and ending on blue | 245,747 | none failed, no stale read |
-| The same with 16 tenants and 96 clients, about 1,300 to 1,700 writes a second | 892,453 | none failed, no stale read |
-| Clients leave although the check says "not yet" (every tenant still on blue) | 151,334 | none failed; 10,028 to 11,019 stale reads per run, about one read in five |
-| Half the clients never leave and the proxies are stopped | 217,757 | the gauge showed them (4 on each proxy); 29,497 writes failed after the stop; no stale read |
-| One proxy never loads the last ramp change, check asked without `-proxies` | 469,805 in 12 runs | the check said yes; stale reads in 8 of 12 runs, up to 3,583 in one |
-| The same, check asked with `-proxies` | 225,184 | "not yet" every time, naming the proxy |
-| Step 7 while clients write to green: `DROP SUBSCRIPTION`, `DROP SCHEMA walpin CASCADE` on both, sequence step back to 1 | 297,023 | none failed, no stale read; blue went on following green |
+| What was done | Runs | Writes | Result |
+|---|---|---|---|
+| Steps 1 to 6 as written, ending on green; half the clients move first, the rest 20 seconds later | 24 | 982,616 | none failed, no stale read |
+| The same, going back and ending on blue | 24 | 989,875 | none failed, no stale read |
+| Ending on green with one `walpin finish -wait` call | 6 | 244,201 | none failed, no stale read |
+| The same with 16 tenants and 96 clients, about 1,300 to 1,700 writes a second | 6 | 892,453 | none failed, no stale read |
+| The same with 32 tenants and 256 clients, up to about 1,700 writes a second | 6 | 897,290 | none failed, no stale read |
+| The ramp kept in the store, paused, and a change tried while paused (PostgreSQL store) | 9 | 397,019 | the change was refused; none failed, no stale read |
+| Clients behind PgBouncer in transaction pooling mode, repointed to green | 18 | 775,405 | none failed, no stale read |
+| Clients leave although the check says "not yet" (every tenant still on blue) | 6 | 151,334 | none failed; 10,028 to 11,019 stale reads per run, about one read in five |
+| Half the clients never leave and the proxies are stopped | 6 | 217,757 | the gauge showed them (4 on each proxy); 29,497 writes failed after the stop; no stale read |
+| One proxy is never signalled after the last ramp change; it rereads the file by itself | 6 | 227,694 | the check with `-proxies` said yes; none failed, no stale read |
+| The same with `-percent-file-reread 0`, check asked without `-proxies` | 24 | 942,209 | the check said yes; stale reads in 15 of 24 runs, up to 3,583 in one |
+| The same, check asked with `-proxies` | 12 | 451,225 | "not yet" every time, naming the proxy |
+| Step 7 while clients write to green: `DROP SUBSCRIPTION`, `DROP SCHEMA walpin CASCADE` on both, sequence step back to 1 | 6 | 297,023 | none failed, no stale read; blue went on following green |
+| Step 7 with proxies and runners on their own roles: `walpin check` on the roles, `cleanup.sql` twice, the store database dropped | 24 | 1,194,505 | no role and no store left; none failed, no stale read; the role checks, asked in 6 of the runs, passed |
 
-`walpin finish` said "not yet" straight after the ramp change and yes 1 to 8 seconds later.
+`walpin finish` said "not yet" straight after the ramp change and yes 1 to 10 seconds later. With 32 tenants and
+256 clients, 18 earlier runs took up to 15 seconds; two of them lost writes after the clients had left the proxies,
+because the test's database container ran out of shared memory (64 MB); the 6 runs above gave it 1 GB.
 
-**Not tested:** clients behind a connection pooler such as PgBouncer (clients holding their own connections were);
-dropping the proxy and runner roles and the pin store in step 7; a ramp kept in the store instead of a file; more
-than 16 tenants or about 1,700 writes a second; more than one run per combination.
+**Not tested:** loads above about 1,700 writes a second; PgBouncer in session pooling mode; proxies and clusters on
+separate hosts.
 
 ## What this runbook does not cover
 

@@ -159,7 +159,7 @@ func planCmd(args []string) int {
 	defer cancel()
 	worst := runChecks(ctx, checkParams{
 		blue: *blue, green: *green, blueSlot: *blueSlot, greenSlot: *greenSlot,
-		proxyRole: *proxyRole, allowed: allowed, warnBytes: warnBytes,
+		proxyRole: *proxyRole, runnerRole: *runnerRole, allowed: allowed, warnBytes: warnBytes,
 		blueStandby: *blueStandby, greenStandby: *greenStandby, store: store, useStore: useStore,
 	})
 	return printVerdict(worst)

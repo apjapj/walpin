@@ -257,47 +257,60 @@ func finishCmd(args []string) int {
 	to := fs.String("to", "green", "the cluster the migration ends on: green, or blue after going back")
 	list := fs.Int("list", 5, "tenants named per line (0 names none, -1 all)")
 	asJSON := fs.Bool("json", false, "print JSON")
+	wait := fs.Duration("wait", 0, "keep asking, once a second, for up to this long until the answer is yes; 0 asks once")
 	proxies := fs.String("proxies", "", "comma-separated -metrics-listen addresses of every proxy: checks that each runs this ramp, and counts the clients still logged in")
 	fs.Parse(args)
 	if *to != "green" && *to != "blue" {
 		fmt.Fprintln(os.Stderr, "walpin finish: -to is green or blue")
 		return 2
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	if *wait < 0 {
+		fmt.Fprintln(os.Stderr, "walpin finish: -wait must not be negative")
+		return 2
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second+*wait)
 	defer cancel()
 	src, err := f.open(ctx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "walpin finish:", err)
-		fmt.Fprintln(os.Stderr, "usage: walpin finish (-store PATH | -store-dsn DSN) [-to green|blue] [-ramp-file FILE | -percent N] [-proxies HOST:PORT,...] [-json]")
+		fmt.Fprintln(os.Stderr, "usage: walpin finish (-store PATH | -store-dsn DSN) [-to green|blue] [-ramp-file FILE | -percent N] [-proxies HOST:PORT,...] [-wait DURATION] [-json]")
 		return 2
 	}
 	defer src.close()
-	cfg, paused, err := src.config(ctx)
+	ask := func() (finishVerdict, error) {
+		c, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		cfg, paused, err := src.config(c)
+		if err != nil {
+			return finishVerdict{}, err
+		}
+		snap, err := src.s.Snapshot(c)
+		if err != nil {
+			return finishVerdict{}, err
+		}
+		fromFile := *f.rampFile != "" || !storeHasRamp(c, src)
+		v := finishChecks(cfg, paused, pin.Cluster(*to), snap.Pins, fromFile && *proxies == "", *list)
+		if *proxies != "" {
+			var reads []proxyRead
+			for _, a := range strings.Split(*proxies, ",") {
+				if a = strings.TrimSpace(a); a != "" {
+					reads = append(reads, readProxy(c, a))
+				}
+			}
+			live := 0
+			for _, h := range snap.Holders {
+				if !h.Reaped && !h.Condemned && h.Until.After(time.Now()) {
+					live++
+				}
+			}
+			proxyChecks(&v, cfg, live, reads)
+		}
+		return v, nil
+	}
+	v, err := waitFinish(ask, *wait, time.Second, time.Now, time.Sleep, os.Stderr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "walpin finish:", err)
 		return 1
-	}
-	snap, err := src.s.Snapshot(ctx)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "walpin finish:", err)
-		return 1
-	}
-	fromFile := *f.rampFile != "" || !storeHasRamp(ctx, src)
-	v := finishChecks(cfg, paused, pin.Cluster(*to), snap.Pins, fromFile && *proxies == "", *list)
-	if *proxies != "" {
-		var reads []proxyRead
-		for _, a := range strings.Split(*proxies, ",") {
-			if a = strings.TrimSpace(a); a != "" {
-				reads = append(reads, readProxy(ctx, a))
-			}
-		}
-		live := 0
-		for _, h := range snap.Holders {
-			if !h.Reaped && !h.Condemned && h.Until.After(time.Now()) {
-				live++
-			}
-		}
-		proxyChecks(&v, cfg, live, reads)
 	}
 	if *asJSON {
 		out, _ := json.MarshalIndent(v, "", "  ")
@@ -309,6 +322,32 @@ func finishCmd(args []string) int {
 		return 3
 	}
 	return 0
+}
+
+// waitFinish asks until the answer is yes or `wait` has passed, and returns the
+// last answer. With wait 0 it asks once. While it waits it says on `progress`
+// what is in the way, each time that changes. A read that fails ends it: the
+// caller must not mistake "could not read" for "not yet".
+func waitFinish(ask func() (finishVerdict, error), wait, every time.Duration, now func() time.Time, sleep func(time.Duration), progress io.Writer) (finishVerdict, error) {
+	deadline := now().Add(wait)
+	said := ""
+	for {
+		v, err := ask()
+		if err != nil || v.Ready || !now().Add(every).Before(deadline) {
+			return v, err
+		}
+		var open []string
+		for _, c := range v.Checks {
+			if !c.OK {
+				open = append(open, c.Name)
+			}
+		}
+		if s := strings.Join(open, "; "); s != said {
+			said = s
+			fmt.Fprintf(progress, "not yet, waiting up to %s: %s\n", deadline.Sub(now()).Round(time.Second), s)
+		}
+		sleep(every)
+	}
 }
 
 // storeHasRamp reports whether the ramp came from the pin store, which every

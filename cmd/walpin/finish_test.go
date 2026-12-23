@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -101,5 +102,47 @@ func TestParseProxyMetrics(t *testing.T) {
 	parseProxyMetrics(strings.NewReader("go_goroutines 5\n"), &r)
 	if r.Err == "" {
 		t.Error("a page without the ramp must be an error")
+	}
+}
+
+func TestWaitFinish(t *testing.T) {
+	clock := time.Unix(1_800_000_000, 0)
+	now := func() time.Time { return clock }
+	sleep := func(d time.Duration) { clock = clock.Add(d) }
+	notYet := finishVerdict{Checks: []finishCheck{{Name: "no pin holds a tenant on blue"}}}
+	yes := finishVerdict{Ready: true}
+
+	asked := 0
+	var progress bytes.Buffer
+	v, err := waitFinish(func() (finishVerdict, error) {
+		asked++
+		if asked < 4 {
+			return notYet, nil
+		}
+		return yes, nil
+	}, 30*time.Second, time.Second, now, sleep, &progress)
+	if err != nil || !v.Ready || asked != 4 {
+		t.Errorf("ready=%v asked=%d err=%v", v.Ready, asked, err)
+	}
+	if strings.Count(progress.String(), "not yet") != 1 || !strings.Contains(progress.String(), "no pin holds") {
+		t.Errorf("progress should name what is in the way once:\n%s", progress.String())
+	}
+
+	asked = 0
+	v, _ = waitFinish(func() (finishVerdict, error) { asked++; return notYet, nil }, 5*time.Second, time.Second, now, sleep, &progress)
+	if v.Ready || asked != 5 {
+		t.Errorf("after the time is up: ready=%v asked=%d, want not ready after 5", v.Ready, asked)
+	}
+
+	asked = 0
+	waitFinish(func() (finishVerdict, error) { asked++; return notYet, nil }, 0, time.Second, now, sleep, &progress)
+	if asked != 1 {
+		t.Errorf("without -wait it asks once, asked %d", asked)
+	}
+
+	asked = 0
+	_, err = waitFinish(func() (finishVerdict, error) { asked++; return finishVerdict{}, errors.New("store down") }, time.Minute, time.Second, now, sleep, &progress)
+	if err == nil || asked != 1 {
+		t.Errorf("a failed read must end the wait: err=%v asked=%d", err, asked)
 	}
 }

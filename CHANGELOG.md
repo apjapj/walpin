@@ -1,7 +1,17 @@
 # Changelog
 
 ## 0.45.0 - 2026-12-22
+### Changed
+- The proxy rereads `-percent-file` every second by itself (`-percent-file-reread`, `0` for `SIGHUP` only, as
+  before). A proxy that missed its `SIGHUP` used to stay on the old ramp; in a test that sent tenants back to the
+  other cluster at the end of a migration. If you stage edits to the ramp file and apply them with `SIGHUP`, set
+  `-percent-file-reread 0` or replace the file in one step.
+
 ### Added
+- `walpin finish -wait DURATION`: keeps asking once a second until the answer is yes or the time is up.
+- `walpin check -runner-role NAME` checks the runner's role (exists, not a superuser, has the grants of `roles.sql`),
+  and both role checks now warn when the role owns objects outside the `walpin` schema or has `REPLICATION`,
+  `BYPASSRLS` or `CREATEDB`.
 - `walpin finish`: at the end of a migration, says whether applications may connect to the cluster directly. It reads
   the ramp and the pins, changes nothing, and exits 0 for yes and 3 for not yet, naming what is in the way. `-to blue`
   is for ending on blue after going back. The steps are in the
@@ -12,6 +22,11 @@
   if one runs another ramp, cannot be read, or was not named. It also prints how many clients are still logged in.
   A proxy that missed the last ramp-file change is the case this catches: in a test it sent a tenant back to blue
   while `walpin finish` without `-proxies` said yes.
+- `deploy/sql/cleanup.sql`: removes what `guard.sql` and `roles.sql` created, for the end of a migration. It takes
+  the roles' privileges away first (a role with privileges cannot be dropped) and stops if a walpin role owns anything.
+- The proxy logs a refused login once per user, with the reason, and counts them in
+  `walpin_proxy_failed_logins_total`. Before, a client with an unknown user or, without an auth file, a user other
+  than the proxy's own, was told "could not establish connection" and the proxy's log said nothing.
 
 ## 0.44.0 - 2026-12-22
 ### Changed

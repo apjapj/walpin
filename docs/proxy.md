@@ -45,7 +45,8 @@ walpin proxy -store /var/lib/walpin/pins.db -tenants acme,globex \
 | `-tenants` | `$WALPIN_TENANTS` | Names clients may connect to. Others are refused |
 | `-tenants-file` | `$WALPIN_TENANTS_FILE` | The same names from a file, instead of `-tenants`: one or more per line (comma-separated), `#` lines are comments. For long lists: an argument or environment variable is capped at 128 KiB on Linux. Reread on `SIGHUP`, see below |
 | `-percent` | 0 | Share of unpinned tenants sent to green |
-| `-percent-file` | none | A file holding the percentage, and optionally tenants fixed to a cluster, instead of `-percent`; reread on `SIGHUP`, see below |
+| `-percent-file` | none | A file holding the percentage, and optionally tenants fixed to a cluster, instead of `-percent`; reread every second and on `SIGHUP`, see below |
+| `-percent-file-reread` | `1s` | How often the proxy rereads `-percent-file` by itself; `0` rereads on `SIGHUP` only |
 | `-ramp-store` | off | Follow the [ramp kept in the PostgreSQL pin store](#one-ramp-for-every-proxy--ramp-store) instead |
 | `-shutdown-timeout` | 30s | On `SIGTERM`, how long transactions in flight may finish before the proxy exits anyway |
 | `-migration-id` | `default` | Seed that spreads tenants over the ramp |
@@ -218,9 +219,17 @@ that retry on 57P01 and connect to another proxy lose nothing.
 
 ## Changing the ramp
 Start with `-percent-file /etc/walpin/ramp` instead of `-percent`. The file holds
-one whole number from 0 to 100, for example `25`. To move the ramp, edit the file
-and send the proxy `SIGHUP` (`kill -HUP <pid>`); the log says `ramp 25% -> 50%`.
-The next transaction of an unpinned tenant uses the new value.
+one whole number from 0 to 100, for example `25`. To move the ramp, edit the file.
+The proxy rereads it every second (`-percent-file-reread`) and on `SIGHUP`
+(`kill -HUP <pid>`); the log says `ramp 25% -> 50%`. The next transaction of an
+unpinned tenant uses the new value. Replace the file in one step (write a new
+file and rename it over the old one), so that the proxy never reads half of it;
+a file it cannot parse leaves the ramp as it was, and the log says so.
+
+`-percent-file-reread 0` turns the timer off: the proxy then follows the file on
+`SIGHUP` only, as before 0.45.0. A proxy that misses the signal stays on the old
+ramp, and a tenant with no pin is then sent to the other cluster by that proxy
+alone. Leave the timer on unless you need to stage changes to the file.
 
 The file can also fix named tenants to a cluster, whatever the percentage says:
 ```

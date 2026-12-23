@@ -248,6 +248,104 @@ UNION ALL
 SELECT 'lacks SELECT on walpin.store'
 FROM r WHERE NOT has_table_privilege(r.oid, to_regclass('walpin.store'), 'SELECT')`
 
+// RunnerRole checks the role the runner connects as: it must have the grants
+// of deploy/sql/roles.sql, and must not be a role that can do everything, since
+// then nothing limits a runner that is misconfigured or taken over.
+func RunnerRole(ctx context.Context, cl pin.Cluster, q Querier, role string) []Result {
+	result := func(l Level, format string, args ...any) []Result {
+		return []Result{{cl, l, fmt.Sprintf(format, args...)}}
+	}
+	rows, err := q.Query(ctx, runnerRoleSQL, role)
+	if err != nil {
+		return result(Fail, "runner role %q: %v", role, err)
+	}
+	problems, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return result(Fail, "runner role %q: %v", role, err)
+	}
+	var fails, warns []string
+	for _, p := range problems {
+		if w, ok := strings.CutPrefix(p, "warn:"); ok {
+			warns = append(warns, w)
+		} else {
+			fails = append(fails, p)
+		}
+	}
+	var out []Result
+	if len(fails) > 0 {
+		out = append(out, result(Fail, "runner role %q %s", role, strings.Join(fails, "; "))...)
+	}
+	if len(warns) > 0 {
+		out = append(out, result(Warn, "runner role %q %s", role, strings.Join(warns, "; "))...)
+	}
+	if len(out) == 0 {
+		return result(OK, "runner role %q has the grants it needs and no more", role)
+	}
+	return out
+}
+
+const runnerRoleSQL = `
+WITH r AS (SELECT oid FROM pg_roles WHERE rolname = $1),
+     m AS (SELECT g.* FROM pg_roles g, r WHERE pg_has_role(r.oid, g.oid, 'MEMBER')),
+     need(tab, priv) AS (VALUES ('walpin.holders', 'SELECT'), ('walpin.holders', 'INSERT'), ('walpin.holders', 'UPDATE'),
+                                ('walpin.backends', 'SELECT'),
+                                ('walpin.store', 'SELECT'), ('walpin.store', 'INSERT'), ('walpin.store', 'UPDATE'))
+SELECT 'does not exist' WHERE NOT EXISTS (SELECT 1 FROM r)
+UNION ALL
+SELECT 'is or can become a superuser or CREATEROLE role'
+WHERE EXISTS (SELECT 1 FROM m WHERE rolsuper OR rolcreaterole)
+UNION ALL
+SELECT 'owns or can become the owner of the walpin schema or its tables'
+WHERE EXISTS (SELECT 1 FROM m WHERE m.oid IN (SELECT nspowner FROM pg_namespace WHERE nspname = 'walpin')
+              OR m.oid IN (SELECT c.relowner FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'walpin'))
+UNION ALL
+SELECT 'lacks ' || string_agg(need.priv, ', ') || ' on ' || need.tab
+FROM need, r WHERE to_regclass(need.tab) IS NOT NULL AND NOT has_table_privilege(r.oid, to_regclass(need.tab), need.priv)
+GROUP BY need.tab
+UNION ALL
+SELECT 'warn:lacks DELETE on walpin.backends: records of backends that have exited are not removed'
+FROM r WHERE to_regclass('walpin.backends') IS NOT NULL AND NOT has_table_privilege(r.oid, to_regclass('walpin.backends'), 'DELETE')`
+
+// RoleExtras warns about what a walpin role has beyond its job: objects it
+// owns outside the walpin schema, and attributes that reach past its grants.
+// kind is "proxy" or "runner". Clients' SQL runs as the proxy's role, so what
+// that role owns they can change or drop; and deploy/sql/cleanup.sql refuses to
+// drop a role that owns anything.
+func RoleExtras(ctx context.Context, cl pin.Cluster, q Querier, kind, role string) []Result {
+	rows, err := q.Query(ctx, roleExtrasSQL, role)
+	if err != nil {
+		return []Result{{cl, Warn, fmt.Sprintf("%s role %q: what it owns could not be read: %v", kind, role, err)}}
+	}
+	extras, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return []Result{{cl, Warn, fmt.Sprintf("%s role %q: what it owns could not be read: %v", kind, role, err)}}
+	}
+	var out []Result
+	for _, e := range extras {
+		out = append(out, Result{cl, Warn, fmt.Sprintf("%s role %q %s", kind, role, e)})
+	}
+	return out
+}
+
+const roleExtrasSQL = `
+WITH r AS (SELECT * FROM pg_roles WHERE rolname = $1),
+     owned AS (SELECT c.oid::regclass::text AS name FROM pg_class c JOIN r ON r.oid = c.relowner
+                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname <> 'walpin' AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+               UNION ALL
+               SELECT p.oid::regproc::text FROM pg_proc p JOIN r ON r.oid = p.proowner
+                 JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname <> 'walpin'
+               UNION ALL
+               SELECT 'schema ' || s.nspname FROM pg_namespace s JOIN r ON r.oid = s.nspowner WHERE s.nspname <> 'walpin')
+SELECT 'owns ' || count(*) || ' objects in this database (' || (SELECT string_agg(name, ', ') FROM (SELECT name FROM owned ORDER BY name LIMIT 3) x)
+       || CASE WHEN count(*) > 3 THEN ', ...' ELSE '' END
+       || '): a walpin role should own nothing, and cleanup.sql will not drop it'
+FROM owned HAVING count(*) > 0
+UNION ALL
+SELECT 'has ' || concat_ws(', ', CASE WHEN rolreplication THEN 'REPLICATION' END, CASE WHEN rolbypassrls THEN 'BYPASSRLS' END,
+                           CASE WHEN rolcreatedb THEN 'CREATEDB' END) || ', which walpin does not need'
+FROM r WHERE rolreplication OR rolbypassrls OR rolcreatedb`
+
 // Worst returns the most serious level among results.
 func Worst(rs []Result) Level {
 	w := OK

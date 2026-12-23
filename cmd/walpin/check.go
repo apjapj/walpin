@@ -25,7 +25,7 @@ func checkCmd(args []string) int {
 	blueSlot := fs.String("blue-slot", "from_blue", "slot on blue used by green's subscription")
 	greenSlot := fs.String("green-slot", "from_green", "slot on green used by blue's subscription")
 	proxyRole := fs.String("proxy-role", "", "role the proxy connects as; checks what its clients could do to the guard")
-	runnerRole := fs.String("runner-role", "", "role the runner connects as; not reported as a writer that bypasses the proxy")
+	runnerRole := fs.String("runner-role", "", "role the runner connects as; checks its grants, and it is not reported as a writer that bypasses the proxy")
 	allowRole := fs.String("allow-role", "", "comma-separated roles also allowed to connect (read-only jobs, monitoring)")
 	walWarn := fs.String("wal-warn", "1GiB", "warn when a replication slot retains more WAL than this (0 turns it off)")
 	walFail := fs.String("wal-fail", "0", "fail when a replication slot retains more WAL than this (0 turns it off)")
@@ -76,7 +76,7 @@ func checkCmd(args []string) int {
 	defer cancel()
 	worst := runChecks(ctx, checkParams{
 		blue: *blue, green: *green, blueSlot: *blueSlot, greenSlot: *greenSlot,
-		proxyRole: *proxyRole, allowed: allowed, warnBytes: warnBytes, failBytes: failBytes,
+		proxyRole: *proxyRole, runnerRole: *runnerRole, allowed: allowed, warnBytes: warnBytes, failBytes: failBytes,
 		blueStandby: *blueStandby, greenStandby: *greenStandby, store: store, useStore: useStore,
 	})
 	return printVerdict(worst)
@@ -85,7 +85,7 @@ func checkCmd(args []string) int {
 // checkParams is what runChecks needs, shared by "walpin check" and "walpin plan".
 type checkParams struct {
 	blue, green, blueSlot, greenSlot string
-	proxyRole                        string
+	proxyRole, runnerRole            string
 	allowed                          []string
 	warnBytes, failBytes             int64
 	blueStandby, greenStandby        string
@@ -146,6 +146,11 @@ func runChecks(ctx context.Context, p checkParams) check.Level {
 			rs = append(rs, check.Result{Cluster: cl, Level: check.Warn, Message: "proxy role not checked (give -proxy-role)"})
 		} else {
 			rs = append(rs, check.ProxyRole(ctx, cl, conn, p.proxyRole)...)
+			rs = append(rs, check.RoleExtras(ctx, cl, conn, "proxy", p.proxyRole)...)
+		}
+		if p.runnerRole != "" {
+			rs = append(rs, check.RunnerRole(ctx, cl, conn, p.runnerRole)...)
+			rs = append(rs, check.RoleExtras(ctx, cl, conn, "runner", p.runnerRole)...)
 		}
 		rs = append(rs, check.Tables(ctx, cl, conn)...)
 		rs = append(rs, check.LargeObjects(ctx, cl, conn)...)

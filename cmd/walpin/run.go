@@ -277,7 +277,8 @@ func proxyCmd(args []string) int {
 	tenantsFile := fs.String("tenants-file", envOr("WALPIN_TENANTS_FILE", ""), "file of tenant names instead of -tenants, one or more per line, # starts a comment; reread on SIGHUP (env WALPIN_TENANTS_FILE)")
 	migration := fs.String("migration-id", "default", "seed that spreads tenants over the ramp")
 	percent := fs.Int("percent", 0, "share of tenants to send to green, 0 to 100; unpinned tenants only")
-	percentFile := fs.String("percent-file", "", "file holding the percentage instead of -percent; the proxy rereads it on SIGHUP")
+	percentFile := fs.String("percent-file", "", "file holding the percentage instead of -percent; reread every -percent-file-reread and on SIGHUP")
+	percentReread := fs.Duration("percent-file-reread", time.Second, "how often the proxy rereads -percent-file by itself, so that a missed SIGHUP cannot leave it on an old ramp; 0 rereads on SIGHUP only")
 	rampFromStore := fs.Bool("ramp-store", false, "follow the ramp kept in the PostgreSQL pin store (walpin ramp set) instead of -percent or -percent-file; reread every second")
 	minHold := fs.Duration("min-hold", 0, "minimum time to hold a pin; the runner must use the same value")
 	authFile := fs.String("auth-file", envOr("WALPIN_AUTH_FILE", ""), "users in PgBouncer's auth_file format, reread on SIGHUP (env WALPIN_AUTH_FILE)")
@@ -462,9 +463,38 @@ func proxyCmd(args []string) int {
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
+	// reloadRamp reads the ramp file again. From the timer it is quiet unless
+	// the ramp changed or the error is a new one; SIGHUP always answers.
+	badRamp := ""
+	reloadRamp := func(asked bool) {
+		old := *rmp.Get()
+		n, err := rmp.Reload(*percentFile)
+		switch {
+		case err != nil:
+			if asked || err.Error() != badRamp {
+				log.Printf("walpin proxy: ramp not changed, still %s: %v", old.Describe(), err)
+			}
+			badRamp = err.Error()
+		case asked || n.Describe() != old.Describe():
+			badRamp = ""
+			log.Printf("walpin proxy: ramp %d%% -> %d%% of unpinned tenants to green (%s)", old.Percent, n.Percent, n.Describe())
+			warnUnknown(n, tenantSet)
+		default:
+			badRamp = ""
+		}
+	}
+	var reread <-chan time.Time
+	if *percentFile != "" && *percentReread > 0 {
+		t := time.NewTicker(*percentReread)
+		defer t.Stop()
+		reread = t.C
+	}
 	refused := false
 	for {
 		select {
+		case <-reread:
+			reloadRamp(false)
+			continue
 		case <-hup:
 			if *tenantsFile != "" || *authFile != "" {
 				if names, err := reload(p, *tenantsFile, *authFile); err != nil {
@@ -484,15 +514,7 @@ func proxyCmd(args []string) int {
 				}
 				continue
 			}
-			old := *rmp.Get()
-			n, err := rmp.Reload(*percentFile)
-			switch {
-			case err != nil:
-				log.Printf("walpin proxy: ramp not changed, still %s: %v", old.Describe(), err)
-			default:
-				log.Printf("walpin proxy: ramp %d%% -> %d%% of unpinned tenants to green (%s)", old.Percent, n.Percent, n.Describe())
-				warnUnknown(n, tenantSet)
-			}
+			reloadRamp(true)
 			continue
 		case <-ctx.Done():
 		case <-p.Fenced():

@@ -81,16 +81,20 @@ type Registrar interface {
 
 // Proxy is a running proxy.
 type Proxy struct {
-	inv      *Inventory
-	logins   *logins // nil without users
-	fenced   chan struct{}
-	stopBeat context.CancelFunc
-	server   *server.Server
-	sessions *registry
-	backends []*pgbackend.Runtime
-	done     chan error
-	once     sync.Once
-	refusal  sync.Once
+	inv    *Inventory
+	logins *logins // nil without users
+	// failedLocal counts logins refused without users: a client that is not
+	// the proxy's own role. loggedLocal keeps that to one log line per user.
+	failedLocal atomic.Uint64
+	loggedLocal onceLog
+	fenced      chan struct{}
+	stopBeat    context.CancelFunc
+	server      *server.Server
+	sessions    *registry
+	backends    []*pgbackend.Runtime
+	done        chan error
+	once        sync.Once
+	refusal     sync.Once
 }
 
 // refuse marks the proxy as refused for good and says why, once.
@@ -205,7 +209,13 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 	step("first heartbeat")
 	// With users, SCRAM against them; without, only the proxy's own role, which
 	// checkListen allows on loopback alone.
-	login := localUser(user)
+	p.loggedLocal.limit = 100
+	login := localUser(user, func(asked string) {
+		p.failedLocal.Add(1)
+		if o.Logf != nil && p.loggedLocal.first(asked) {
+			o.Logf("login as user %.64q refused: without an auth file a client must log in as %q, the user the proxy connects to the clusters with. The client is told only \"could not establish connection\" (logged once per user)", asked, user)
+		}
+	})
 	if len(o.Users) > 0 {
 		if p.logins, err = newLogins(o.Users, o.Tenants, o.Logf); err != nil {
 			return fail(err)
@@ -275,6 +285,13 @@ func (p *Proxy) WriteMetrics(w io.Writer) {
 		fmt.Fprintln(w, "# TYPE walpin_proxy_denied_logins_total counter")
 		fmt.Fprintf(w, "walpin_proxy_denied_logins_total %d\n", p.logins.denied.Load())
 	}
+	failed := p.failedLocal.Load()
+	if p.logins != nil {
+		failed += p.logins.failed.Load()
+	}
+	fmt.Fprintln(w, "# HELP walpin_proxy_failed_logins_total Logins that failed the user check: unknown user or wrong password, or without an auth file a user other than the proxy's own.")
+	fmt.Fprintln(w, "# TYPE walpin_proxy_failed_logins_total counter")
+	fmt.Fprintf(w, "walpin_proxy_failed_logins_total %d\n", failed)
 }
 
 // Fenced is closed if the pin store condemned this proxy or a cluster refused it.
@@ -376,6 +393,8 @@ type logins struct {
 	sets    atomic.Pointer[loginSet]
 	// denied counts logins refused for asking for a tenant the user may not use.
 	denied atomic.Uint64
+	// failed counts logins that did not get past the user and password check.
+	failed atomic.Uint64
 	logf   func(string, ...any)
 	logged onceLog
 }
@@ -447,6 +466,12 @@ func (l *logins) login(ctx context.Context, r listener.StartupRequest, res liste
 	}
 	set := l.sets.Load()
 	if err := set.static.Authenticate(ctx, r.User, res.LogicalDatabase, ex); err != nil {
+		// The client is told only "could not establish connection", so the
+		// reason has to be in the proxy's log.
+		l.failed.Add(1)
+		if l.logged.first("fail\x00" + r.User) {
+			l.logf("login as user %.64q for tenant %.64q failed: %v. The proxy knows the users of its auth file. The client is told only \"could not establish connection\" (logged once per user)", r.User, res.LogicalDatabase, err)
+		}
 		return listener.AuthenticationResult{}, err
 	}
 	if allowed := set.allow[r.User]; allowed != nil && !allowed[res.LogicalDatabase] {
@@ -499,9 +524,12 @@ func (p *Proxy) Reload(tenants []string, users []User) error {
 
 // localUser accepts only the role the proxy itself runs as. It is a stopgap
 // until real authentication exists, so it is paired with the loopback check.
-func localUser(user string) func(context.Context, listener.StartupRequest, listener.StartupResult[server.ResolvedStartup], protocol.Exchange) (listener.AuthenticationResult, error) {
+func localUser(user string, refused func(asked string)) func(context.Context, listener.StartupRequest, listener.StartupResult[server.ResolvedStartup], protocol.Exchange) (listener.AuthenticationResult, error) {
 	return func(_ context.Context, r listener.StartupRequest, _ listener.StartupResult[server.ResolvedStartup], _ protocol.Exchange) (listener.AuthenticationResult, error) {
 		if r.User != user {
+			if refused != nil {
+				refused(r.User)
+			}
 			return listener.AuthenticationResult{}, errors.New("client role must match the proxy's role")
 		}
 		if r.Options.PassthroughUser {

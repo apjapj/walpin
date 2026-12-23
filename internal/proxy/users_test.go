@@ -1,6 +1,9 @@
 package proxy
 
 import (
+	"context"
+	"github.com/DataDog/pg-proxy/pkg/listener"
+	"github.com/DataDog/pg-proxy/pkg/server"
 	"strings"
 	"testing"
 )
@@ -103,5 +106,19 @@ func TestLoginsRefuseUnknownTenant(t *testing.T) {
 	}
 	if _, err := newLogins(users, []string{"a", "zzz"}, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLocalUserReportsRefusal(t *testing.T) {
+	var asked []string
+	login := localUser("walpin_proxy", func(u string) { asked = append(asked, u) })
+	if _, err := login(context.Background(), listener.StartupRequest{User: "app"}, listener.StartupResult[server.ResolvedStartup]{}, nil); err == nil {
+		t.Fatal("another user must be refused")
+	}
+	if res, err := login(context.Background(), listener.StartupRequest{User: "walpin_proxy"}, listener.StartupResult[server.ResolvedStartup]{}, nil); err != nil || res.Service != "walpin_proxy" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if len(asked) != 1 || asked[0] != "app" {
+		t.Fatalf("reported %v, want only app", asked)
 	}
 }

@@ -150,7 +150,7 @@ export WALPIN_STORE=/var/lib/walpin/pins.db
 export WALPIN_BLUE='host=blue user=walpin_runner dbname=app'
 export WALPIN_GREEN='host=green user=walpin_runner dbname=app'
 walpin init
-walpin check -proxy-role walpin_proxy
+walpin check -proxy-role walpin_proxy -runner-role walpin_runner
 ```
 
 **3. Start the runner**, with those settings:

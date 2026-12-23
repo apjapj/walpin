@@ -14,6 +14,12 @@ FAIL. It checks:
 - `max_prepared_transactions` is 0.
 - With `-proxy-role NAME`, that the proxy's role has the grants it needs and no
   more ([roles](reaper.md#roles)). Without it, check warns.
+- With `-runner-role NAME`, the same for the runner's role: FAIL if it does not
+  exist, is or can become a superuser or `CREATEROLE` role, owns the `walpin`
+  schema, or lacks a grant of `roles.sql`.
+- For both roles, WARN if the role owns anything outside the `walpin` schema
+  (clients can change what the proxy's role owns, and `cleanup.sql` will not
+  drop such a role) or has `REPLICATION`, `BYPASSRLS` or `CREATEDB`.
 - A publication exists and **does not include the `walpin` schema**.
 - A subscription exists on each side, with `origin = none`, and is enabled.
 - The replication slot that the other side uses (`from_blue` on blue and
@@ -259,6 +265,9 @@ ok       every proxy named runs this ramp: all 2 at 100%
 ok       every live proxy was named: 2 named with -proxies, 2 alive in the pin store
 note     clients logged in to the proxies: 8 (proxy-a:9432 4, proxy-b:9432 4): do not stop the proxies yet
 ```
+`-wait 2m` keeps asking once a second until the answer is yes, for up to that long, and says on standard error what
+it is waiting for. It still exits 3 if the time runs out, and 1 at once if it cannot read.
+
 The addresses are each proxy's `-metrics-listen`. The answer is "not yet" if a proxy runs another percentage or
 another number of fixed tenants, cannot be read, or if fewer proxies were named than are alive in the pin store.
 The note counts the clients still logged in, which is what to watch before stopping the proxies. Without
@@ -334,6 +343,7 @@ or a private network. Metrics are aggregates; no tenant is named.
 | `walpin_store_connections{state}` | PostgreSQL store only: connections `in_use`, and `max` |
 | `walpin_proxy_transactions_total{cluster,kind}` | The proxy: read, write or unknown (counted as a write) |
 | `walpin_proxy_denied_logins_total` | The proxy: logins refused because the user may not use that [tenant](proxy.md#limiting-a-user-to-some-tenants) (only with `-auth-file`) |
+| `walpin_proxy_failed_logins_total` | The proxy: logins that failed the user check (unknown user, wrong password, or without an auth file a user other than the proxy's own). The log names each user once |
 | `walpin_proxy_client_connections` | The proxy: clients logged in now. 0 on every proxy means no application uses walpin any more |
 | `walpin_proxy_begin_errors_total` | The proxy: transactions that could not start, after `-begin-wait`; each ended a client session |
 | `walpin_proxy_begin_waited_total` | The proxy: transactions that started after at least one retry |
