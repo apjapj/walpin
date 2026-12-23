@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.45.0 - 2026-12-22
+## 0.45.0 - 2026-12-23
 ### Changed
 - The proxy rereads `-percent-file` every second by itself (`-percent-file-reread`, `0` for `SIGHUP` only, as
   before). A proxy that missed its `SIGHUP` used to stay on the old ramp; in a test that sent tenants back to the
