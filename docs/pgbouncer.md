@@ -58,6 +58,19 @@ PgBouncer's [auth_file format](https://www.pgbouncer.org/config.html#authenticat
 is also the proxy's `-auth-file` format, so one file can serve both, except that
 the proxy refuses MD5 hashes.
 
+## Ending a migration behind PgBouncer
+When the migration ends ([runbook](runbook-migration.md#6-ending-the-migration)), PgBouncer is what gets repointed
+from the proxies to the cluster. Tested with 16 clients on PostgreSQL 16, 18 and 19, both stores:
+
+- **Transaction pooling:** after the database entries were changed and PgBouncer reloaded, every client was on the
+  cluster and none on the proxies. 18 runs, 775,405 writes, none failed, no stale read.
+- **Session pooling:** the reload moved nobody, because a client keeps its server connection. The proxies' client
+  gauge showed all 16 clients until the proxies were stopped. The stop ended their sessions (17 writes and 79 reads
+  failed in 6 runs); the clients then reconnected through PgBouncer to the cluster. No stale read. How to end those
+  sessions without errors was not tested.
+
+In both modes, stop the proxies only when `walpin_proxy_client_connections` reads 0 on each of them.
+
 ## Try it
 
 ```bash

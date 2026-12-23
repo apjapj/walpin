@@ -47,7 +47,7 @@ tooling, run by the author. Version numbers are the ones tested, not a promise.
 | Drivers | pgx, pgJDBC 42.7.15, psycopg 3.3.10, node-postgres 8.23.1, lib/pq 1.12.3, asyncpg 0.30.0, Go `database/sql` with pgx's stdlib driver (`test/drivers/run.sh`). COPY, cancel and pipeline mode where that driver has them |
 | Logins and TLS | SCRAM-SHA-256 only; server-side TLS 1.2 or later; a client certificate can be required as well (`-tls-client-ca-file`, since 0.43.0) but does not replace the password; no LDAP or `auth_query` |
 | Proxy crash | A dead proxy's in-flight transactions are cleared by the reaper |
-| Throughput | About 2,700 transactions a second through the proxy on 4 CPUs in the author's setup, with the PostgreSQL store. Measure your own workload ([proxy](proxy.md#what-limits-the-postgresql-store)) |
+| Throughput | About 2,700 transactions a second through the proxy on 4 CPUs in the author's setup, with the PostgreSQL store. Pushed past what two proxies carry, the PostgreSQL store gives slow drains and some sessions closed on a pin store timeout; the SQLite store did not ([production readiness](production-readiness.md#5-performance-and-scale)). Measure your own workload ([proxy](proxy.md#what-limits-the-postgresql-store)) |
 
 **The pin store under load.** Every transaction writes to it. Sharing a busy
 disk with the clusters, it has caused client errors (store timeouts, never a
@@ -93,8 +93,9 @@ Absence of a test means unknown, not broken. The
 
 - Any real production traffic
 - Drivers and frameworks not listed above (Ruby `pg`, Npgsql, Rails, Django, Hibernate, ORMs that use session settings)
-- PgBouncer in *transaction* mode in front of the proxy under load; unusual
-  pooler settings
+- PgBouncer in front of the proxy under heavy load (16 clients behind it, in transaction and in session mode,
+  were tested while a migration was ended: [runbook](runbook-migration.md#6-ending-the-migration)); unusual pooler
+  settings
 - A runner stopped for longer than 10 minutes; long outages of the pin store or the replication link; a network
   partition; a cluster lost during a move
 - Thousands of busy tenants (10,000 mostly idle tenants and up to 4,000 open
