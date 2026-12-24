@@ -62,7 +62,7 @@ walpin proxy -store /var/lib/walpin/pins.db -tenants acme,globex \
 | `-lease-ttl` | 10s | How long a heartbeat keeps the proxy alive |
 | `-max-conns` | 20 | Most connections to each cluster, shared by all clients. Each cluster must allow this many, plus what else connects |
 | `-max-client-conns` | 1000 | Most client connections at once; more are refused with SQLSTATE 53300 ("pg-proxy is at capacity"). Also the most per user. Each costs memory and a file descriptor: raise `ulimit -n` to match |
-| `-max-pending-logins` | 100 | Most connections still negotiating TLS or logging in; more are closed. Raise it if many clients reconnect at once |
+| `-max-pending-logins` | 100 | Most connections still negotiating TLS or logging in; more are closed at once, without a message, a log line or a metric. Set it to at least the number of clients that may connect in the same moment, see [limits](#limits) |
 | `-begin-wait` | 5s | How long a transaction that cannot start is retried before the client's session ends, see [Limits](#limits). 0 fails at once |
 | `-allow-ignored-settings` | off | Warn instead of refusing, see [client settings](#client-settings) |
 
@@ -888,10 +888,21 @@ Early software, not yet for production use: see [limits](limits.md) and
   later ([runbook](runbook-migration.md#6-ending-the-migration)), and on 16 and 17 it failed each time and the
   server logged an error per transaction. With one statement, 18 and 19 still drain more slowly than 16 at that
   load. `-no-read-detection` stops the statement: every transaction then counts as a write, as on 16 and 17, and
-  18 and 19 drained as fast as 16 in 6 of 6 runs. Use it when a proxy carries hundreds of clients without pause and
-  drains are slow; the price is that a tenant that only reads stays pinned for as long as it does. PostgreSQL
+  18 and 19 drained as fast as 16 in 6 of 6 runs. In the tests read detection made no difference at 64 and 128
+  clients, slowed drains at 256 (10 to 18 seconds against 4 to 7), and at 512 one run of 14 did not finish; with
+  the clusters' data on a disk it made no difference at 512 either. Use it when a proxy carries some 200 or more
+  clients without pause and drains are slow; the price is that a tenant that only reads stays pinned for as long as it does. PostgreSQL
   offers no other way to learn whether a finished transaction wrote: the count is only available through that
   one function.
+- **Logins beyond `-max-pending-logins` are closed without a word.** The limit (100 by default) bounds
+  connections that have not finished logging in. One more is closed at once: the client gets no error message,
+  and the proxy writes no log line and counts nothing, because the library that accepts connections (pg-proxy)
+  closes it before walpin sees it. A PostgreSQL client reports a closed connection; one that tries TLS first and
+  then plain (`sslmode=prefer`) reports both tries, which reads like a TLS problem ("server refused TLS
+  connection ... unexpected EOF"). It matters when a whole pool connects at once, after a proxy restart or a
+  failover. With 256 clients connecting to each proxy in the same second, writes failed in 7 of 29 runs at the
+  default and in none of 12 at 1,000; at 10, 324 failed in one run. Set the limit to the largest number of
+  clients that may connect together.
 - **Reads still cost the pin store two writes.** The in-flight record is made
   before the proxy knows whether the transaction will write. Telling reads apart
   shortens pins; it does not reduce store traffic.

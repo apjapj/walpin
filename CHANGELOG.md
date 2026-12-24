@@ -7,13 +7,18 @@
   so the server logged an error for every transaction; the statement is no longer sent there. On 18 and later it
   is sent once per transaction, after it, and the value is kept on the connection for the next one. With 512
   clients the two statements slowed the other cluster's apply worker so much that drains did not finish (17 of 21
-  runs); with one, `walpin finish` said yes in 6 of 6 runs on PostgreSQL 18 and 19, after 10 to 27 seconds
+  runs); with one, `walpin finish` said yes in 13 of 14 runs on PostgreSQL 18 and 19, after 5 to 27 seconds
   (PostgreSQL 16: 6 to 11). The first transaction on each server connection is now counted as `unknown` in
   `walpin_proxy_transactions_total` and treated as a write.
 - `-no-read-detection` on `walpin proxy`: the proxy does not ask the cluster after each transaction whether it
   wrote. Every transaction counts as a write, as on PostgreSQL 16 and 17, so pins last longer, and the cluster is
   spared the statement. With 512 clients PostgreSQL 18 and 19 then drained as fast as 16: `walpin finish` said yes
   after 6 to 10 seconds in 6 of 6 runs.
+- Docs: 51 more runs of the 512-client case and smaller ones. PostgreSQL 19 behaves like 18. Read detection
+  makes no difference at 64 and 128 clients, slows drains at 256, and with the fix `walpin finish` said yes in 13
+  of 14 runs at 512 on PostgreSQL 18 and 19; with the data on a disk the effect was not seen. The failed writes
+  when 512 clients connect at once come from `-max-pending-logins` (100): logins beyond it are closed without a
+  message, a log line or a metric ([proxy](docs/proxy.md#limits)).
 - **Drain mode.** `SIGUSR1` makes a proxy refuse new logins (SQLSTATE 57P03, "this walpin proxy is draining and
   takes no new connections"), keep serving the clients it has, and stop by itself with status 0 once none has been
   logged in for two seconds. `/readyz` says "draining"; `walpin_proxy_draining` and

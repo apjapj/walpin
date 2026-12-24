@@ -166,12 +166,28 @@ lock in 14 to 50 of about 200 samples per run, so they remain slower than 16 at 
 `-no-read-detection` on the proxies, which stops the statement, PostgreSQL 18 and 19 said yes after 6 to 10
 seconds (6 of 6 runs), no stale read.
 
+51 further runs (79,667,735 writes) filled in the rest. PostgreSQL 19 behaves like 18 with the two test builds:
+yes after 5 seconds without the statement (2 of 2); after 28 seconds once and not at all once with two statements
+per transaction. The effect begins between 128 and 256 clients: at 64 and 128 clients read detection made no
+difference on 18 or 19 (yes after 2 to 6 seconds either way, 16 runs); at 256 clients `walpin finish` said yes
+after 10 to 18 seconds with read detection and after 4 to 7 with `-no-read-detection` (4 runs each). The fix does
+not always carry 512 clients in memory: with it, 18 and 19 said yes in 13 of 14 runs; in one run on 18 it never
+did, and the clients that left anyway read 1,347 stale rows. With the clusters' data on a disk (one NVMe disk)
+the effect was not seen at 512 clients: yes after 6 to 8 seconds on 18 and 19 with read detection, 7 to 11
+without, 7 to 11 on 16 (10 runs). The disk slows every commit, so fewer statements reach that lock.
+
+The few failed writes of the 512-client runs had another cause: the proxies' `-max-pending-logins`. The load tool
+connects 256 clients to each proxy in the same second, and a proxy closes logins beyond that limit (100 by
+default) without a message. With the default, writes failed in 7 of 29 runs (1 to 4 in each); with a limit of
+1,000, none in 12 of 12; with a limit of 10, 324 writes failed in one run
+([proxy](proxy.md#limits)).
+
 With PgBouncer in session pooling mode, repointing and reloading is not enough: the applications' sessions have
 to end first. Draining the proxies does that without errors when the applications reopen their connections from
 time to time ([procedure](pgbouncer.md#session-pooling-without-errors)). An application that never closes its
 connections has to be restarted.
 
-**Not tested:** the 512-client load on real disks, so whether green falls behind in the same way there; proxies on more than one host; a slow or lossy network.
+**Not tested:** the 512-client load on more than one kind of disk, or more than two runs of each client count; proxies on more than one host; a slow or lossy network.
 
 ## What this runbook does not cover
 

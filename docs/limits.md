@@ -85,6 +85,8 @@ the [test plan](test-plan.md).
   needs a proxy restart.
 - Client connections are capped per proxy: 1,000 by default
   (`-max-client-conns`), with 100 logging in at once (`-max-pending-logins`).
+  A login beyond that is closed without a message, a log line or a metric: raise the
+  limit to the size of the largest pool that may reconnect at once ([proxy](proxy.md#limits)).
 - Library use: the Go packages are under `internal/` and cannot be imported.
 
 ## Not tested yet
