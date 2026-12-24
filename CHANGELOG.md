@@ -2,6 +2,14 @@
 
 ## 0.46.0 - 2026-12-24
 ### Added
+- **Fixed: the proxy's WAL-count statement.** To tell reads from writes the proxy asked the cluster for the
+  connection's WAL count before and after every transaction. On PostgreSQL 16 and 17 the function does not exist,
+  so the server logged an error for every transaction; the statement is no longer sent there. On 18 and later it
+  is sent once per transaction, after it, and the value is kept on the connection for the next one. With 512
+  clients the two statements slowed the other cluster's apply worker so much that drains did not finish (17 of 21
+  runs); with one, `walpin finish` said yes in 6 of 6 runs on PostgreSQL 18 and 19, after 10 to 27 seconds
+  (PostgreSQL 16: 6 to 11). The first transaction on each server connection is now counted as `unknown` in
+  `walpin_proxy_transactions_total` and treated as a write.
 - **Drain mode.** `SIGUSR1` makes a proxy refuse new logins (SQLSTATE 57P03, "this walpin proxy is draining and
   takes no new connections"), keep serving the clients it has, and stop by itself with status 0 once none has been
   logged in for two seconds. `/readyz` says "draining"; `walpin_proxy_draining` and
@@ -13,8 +21,7 @@
 - Docs: 25 more runs of the 512-client case with the PostgreSQL store. No pin store timeout came back. On
   PostgreSQL 18 and 19 green's apply worker fell behind under that load in 17 of 21 runs, so drains ran into their
   deadline and `walpin finish` said "not yet" until the load stopped; not seen on PostgreSQL 16 and 17. The cause
-  is the proxy's WAL-count statement, run twice per transaction on 18 and later; on 16 and 17 the same statement
-  fails and the server logs an error per transaction. Neither is fixed in this version
+  was the proxy's WAL-count statement, fixed below
   ([runbook](docs/runbook-migration.md#6-ending-the-migration)).
 - `-metrics-token-file` on `walpin proxy` and `walpin run`: `/metrics` then needs `Authorization: Bearer TOKEN`;
   `/healthz` and `/readyz` stay open. `walpin finish -proxies-token-file` sends it. Still plain HTTP.

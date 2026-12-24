@@ -443,11 +443,9 @@ func (b *pinBackend) acquire(ctx context.Context, req session.LinkRequest) (_ se
 		return session.AcquiredLink{}, false, fmt.Errorf("tenant %q on %s: %s: %w", b.tenant, owner, what, err)
 	}
 	pl.entered = true
-	// Where the connection's WAL count stands before the client's transaction.
-	// If it cannot be read, the transaction will count as a write.
-	if n, err := pl.query(ctx, walRecords); err == nil {
-		pl.walBefore = n
-	}
+	// Where the connection's WAL count stood when its last transaction through
+	// this proxy ended. If there is none, the transaction will count as a write.
+	pl.walBefore = pl.walKept()
 	return session.AcquiredLink{Link: pl, Meta: ac.Meta}, false, nil
 }
 
@@ -465,8 +463,8 @@ type pinLink struct {
 	once  sync.Once
 	// entered is set once walpin.enter has succeeded on the connection.
 	entered bool
-	// walBefore is the connection's count of WAL records when it was checked
-	// out, or empty if unknown.
+	// walBefore is the connection's count of WAL records when its last
+	// transaction ended, or empty if unknown.
 	walBefore string
 	// state is the client session's; start holds the watched settings as the
 	// transaction began, after the client's were applied.
@@ -478,9 +476,69 @@ type pinLink struct {
 
 // walRecords reads how many WAL records this connection's backend has written.
 // It is only current after a statement that ran pg_stat_force_next_flush. It
-// needs PostgreSQL 18; on an older server the query fails and every transaction
+// needs PostgreSQL 18; on an older server it is not sent and every transaction
 // counts as a write.
+//
+// It is read once for each transaction, after it, and kept on the connection
+// as the next transaction's starting count. What ran on the connection between
+// the two (the clean-up, entering the guard, the client's settings) can only
+// raise the server's count, which makes a read look like a write and never the
+// reverse. Asking before each transaction as well doubled the calls; at 512
+// clients they held the process array lock often enough to slow the other
+// cluster's apply worker (loadlab, walpin-finish, 24 December 2026).
 const walRecords = "SELECT wal_records FROM pg_stat_get_backend_wal(pg_backend_pid())"
+
+// walKey is where the count is kept in the connection's custom data.
+const walKey = "walpin.wal_records"
+
+// pgConn returns the server connection under the link, or nil.
+func (l *pinLink) pgConn() *pgconn.PgConn {
+	c, ok := l.Link.(connLink)
+	if !ok || c.Conn() == nil || c.Conn().Conn() == nil {
+		return nil
+	}
+	return c.Conn().Conn().PgConn()
+}
+
+// countsWAL reports whether the server has per-connection WAL counts
+// (PostgreSQL 18 or later, from the version it announced at login).
+func (l *pinLink) countsWAL() bool {
+	pc := l.pgConn()
+	if pc == nil {
+		return false
+	}
+	return serverMajor(pc.ParameterStatus("server_version")) >= 18
+}
+
+// serverMajor is the major version in a server_version such as "18.1" or
+// "19beta1 (Debian 19~beta1-1)", or 0.
+func serverMajor(v string) int {
+	n := 0
+	for _, r := range v {
+		if r < '0' || r > '9' {
+			break
+		}
+		n = n*10 + int(r-'0')
+	}
+	return n
+}
+
+// walKept returns the count kept on the connection, or "".
+func (l *pinLink) walKept() string {
+	pc := l.pgConn()
+	if pc == nil {
+		return ""
+	}
+	n, _ := pc.CustomData()[walKey].(string)
+	return n
+}
+
+// keepWAL keeps the count on the connection; "" forgets it.
+func (l *pinLink) keepWAL(n string) {
+	if pc := l.pgConn(); pc != nil {
+		pc.CustomData()[walKey] = n
+	}
+}
 
 // scrub removes what a client's session left on the server connection, so that
 // the next client, who may be another tenant's, does not find it. The library's
@@ -615,11 +673,16 @@ func (l *pinLink) Release() error {
 func (l *pinLink) afterLeave() error {
 	cfg := l.b.inv.cfg
 	read, known := false, false
-	if l.walBefore != "" {
+	if l.countsWAL() {
 		// A transaction wrote nothing if the count did not move.
-		if after, err := l.query(context.Background(), walRecords); err == nil {
+		after, err := l.query(context.Background(), walRecords)
+		if err != nil {
+			after = ""
+		}
+		if after != "" && l.walBefore != "" {
 			read, known = after == l.walBefore, true
 		}
+		l.keepWAL(after)
 	}
 	// After the count is read: dropping temporary tables writes WAL.
 	clean := scrub

@@ -83,7 +83,9 @@ func TestStatusAndMetrics(t *testing.T) {
 			t.Errorf("metrics lack %q:\n%s", want, m)
 		}
 	}
-	if !strings.Contains(m, `kind="write"} 1`) && !strings.Contains(m, `kind="write"} 2`) {
+	// The first transaction on a server connection has no earlier WAL count to
+	// compare with: it is "unknown", which is treated as a write.
+	if !strings.Contains(m, `kind="write"} 1`) && !strings.Contains(m, `kind="write"} 2`) && !strings.Contains(m, `kind="unknown"} 1`) {
 		t.Errorf("no write counted:\n%s", m)
 	}
 	if strings.Contains(m, "acme") {

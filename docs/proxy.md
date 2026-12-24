@@ -880,10 +880,13 @@ Early software, not yet for production use: see [limits](limits.md) and
 - A user may reach every tenant unless the auth file [limits it](#limiting-a-user-to-some-tenants); the limit is on the name used at login, not on rows.
 - **Read detection needs PostgreSQL 18** (per-backend WAL counters). On an older
   server every transaction counts as a write: safe, but pins last longer.
-  Two costs found at 512 clients, not fixed in 0.46.0: on 18 and later the two count statements per transaction
-  slow the other cluster's apply worker enough to hold drains up
-  ([runbook](runbook-migration.md#6-ending-the-migration)); on 16 and 17 the statement fails each time and the
-  server logs an error per transaction.
+  Since 0.46.0 the count is read once for each transaction, after it, and kept on the server connection as the
+  next one's starting point; the first transaction on a connection has none and counts as "unknown", which is
+  treated as a write. On an older server the statement is not sent. Before 0.46.0 it was sent twice per
+  transaction: at 512 clients that slowed the other cluster's apply worker enough to hold drains up on 18 and
+  later ([runbook](runbook-migration.md#6-ending-the-migration)), and on 16 and 17 it failed each time and the
+  server logged an error per transaction. With one statement, 18 and 19 still drain more slowly than 16 at that
+  load.
 - **Reads still cost the pin store two writes.** The in-flight record is made
   before the proxy knows whether the transaction will write. Telling reads apart
   shortens pins; it does not reduce store traffic.

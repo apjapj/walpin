@@ -155,9 +155,14 @@ after every client transaction, to tell reads from writes. In 18 more runs, Post
 6 to 9 seconds (6 of 6); PostgreSQL 18 never did (6 of 6, also without data checksums and with
 `io_method=sync`); PostgreSQL 18 with a test build that does not ask for the count said yes after 7 to 9
 seconds (3 of 3), and with one that asks and ignores the answer never did (3 of 3). With the statement, green's
-apply worker waited on the process array lock in about half the samples; without it, hardly ever. Not fixed in
-0.46.0. The same statement fails on PostgreSQL 16 and 17, where the function does not exist: the proxy carries on
-as intended, but the server logs one error per transaction (450,819 in a 100-second run).
+apply worker waited on the process array lock in about half the samples; without it, hardly ever. The same
+statement failed on PostgreSQL 16 and 17, where the function does not exist: the proxy carried on as intended, but
+the server logged one error per transaction (450,819 in a 100-second run).
+
+0.46.0 asks once per transaction instead of twice on PostgreSQL 18 and later, and not at all on older servers.
+With that, 9 more runs: PostgreSQL 16 said yes after 6 to 11 seconds, 19 after 13 to 14, 18 after 10 to 27 (3 of
+3 each), no stale read, and no such error in the servers' logs. On 18 and 19 the apply worker still waited on that
+lock in 14 to 50 of about 200 samples per run, so they remain slower than 16 at this load.
 
 With PgBouncer in session pooling mode, repointing and reloading is not enough: the applications' sessions have
 to end first. Draining the proxies does that without errors when the applications reopen their connections from
