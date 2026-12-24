@@ -146,9 +146,18 @@ were all waiting to drain and had no transaction in flight; what they waited for
 applied blue's writes, and green's one apply worker was 6 to 18 MB behind blue for as long as the 512 clients
 wrote. A drain gives up after `-drain-timeout` (10 seconds) and is tried again, so the pins stayed and the check
 went on saying "not yet", which was the right answer: the stale reads came from clients that left anyway. When
-the load stopped, green caught up within a second. This happened on PostgreSQL 18 and 19 and in none of the 4
-runs on PostgreSQL 16, and I do not know why. The pin store timeouts of the 3 earlier runs did not come back in
-these 25.
+the load stopped, green caught up within a second. The pin store timeouts of the 3 earlier runs did not come back
+in these 25.
+
+It happened on PostgreSQL 18 and 19 and in none of the 4 runs on PostgreSQL 16, and the cause is a statement of
+walpin's own. On PostgreSQL 18 and later the proxy asks the cluster for the connection's WAL count before and
+after every client transaction, to tell reads from writes. In 18 more runs, PostgreSQL 16 and 17 said yes after
+6 to 9 seconds (6 of 6); PostgreSQL 18 never did (6 of 6, also without data checksums and with
+`io_method=sync`); PostgreSQL 18 with a test build that does not ask for the count said yes after 7 to 9
+seconds (3 of 3), and with one that asks and ignores the answer never did (3 of 3). With the statement, green's
+apply worker waited on the process array lock in about half the samples; without it, hardly ever. Not fixed in
+0.46.0. The same statement fails on PostgreSQL 16 and 17, where the function does not exist: the proxy carries on
+as intended, but the server logs one error per transaction (450,819 in a 100-second run).
 
 With PgBouncer in session pooling mode, repointing and reloading is not enough: the applications' sessions have
 to end first. Draining the proxies does that without errors when the applications reopen their connections from
