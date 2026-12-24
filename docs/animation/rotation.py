@@ -47,7 +47,7 @@ def head(f, title, sub):
     f.text(W // 2, 86, sub, 19, fill=MUTED)
 
 
-def session(f, on, label="a transaction left open on the store server"):
+def session(f, on, label="the test holds a transaction open on the store server"):
     if on:
         f.rect((60, 118, 900, 150), fill=(255, 236, 224), outline=PIN, width=2, r=10)
         f.text(480, 134, label, 17, True, fill=PIN)
@@ -80,7 +80,7 @@ def intro(title, lines):
 BEFORE = [  # (frames, held, step, explanation)
     (35, False, 1, ["Every write that ends rewrites its tenant's row.", "PostgreSQL keeps the old version of the row for a while."]),
     (35, False, 2, ["Vacuum clears the old versions away.", "A few are always there, and that is fine."]),
-    (40, True, 3, ["Now someone leaves a transaction open on that server:", "a backup, a report, a forgotten session."]),
+    (40, True, 3, ["In the test I now hold a transaction open on that server,", "as a backup or a long report would."]),
     (45, True, 4, ["Vacuum may not remove anything that transaction could", "still see. Every write now wades through the pile."]),
 ]
 AFTER = [
@@ -147,7 +147,7 @@ def after(i):
 
 
 def closing():
-    return intro("Measured, with a transaction left open", [
+    return intro("Measured, with the test's transaction held open", [
         "The slowest 1 % of writes waited about 7 ms with 0.44.",
         "With 0.43 they waited two minutes.",
         "800 writes a second, one tenant, one test host, PostgreSQL 16, 18 and 19.",

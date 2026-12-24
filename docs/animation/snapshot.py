@@ -30,17 +30,22 @@ def lane(f, y, name, why, per_second, t, col):
     w = 816 * n / TOTAL
     if w > 6:
         f.rect((72, y - 12, 72 + w, y + 24), fill=col, r=8)
-    rate = per_second[t - 1] if 0 < t <= len(per_second) else 0
+    sent = min(TOTAL, 800 * t)  # what the test has sent by now: the bar should reach this line
+    if t > 0:
+        x = 72 + 816 * sent / TOTAL
+        f.rect((x - 2, y - 22, x + 2, y + 34), fill=INK, r=1)
     if n >= TOTAL:
         f.text(480, y + 46, f"all 44,000 written after {min(t, len(per_second))} seconds", 18, True, fill=col)
+    elif sent - n > 800:
+        f.text(480, y + 46, f"{n:,} written of {sent:,} sent: {sent - n:,} still waiting", 18, fill=INK)
     else:
-        f.text(480, y + 46, f"{n:,} written so far, {rate} in the last second", 18, fill=INK)
+        f.text(480, y + 46, f"{n:,} written of {sent:,} sent: keeping up", 18, fill=INK)
 
 
 def frame(t, say):
     f = Frame()
-    head(f, "The same 44,000 writes for both versions", "800 arrive every second for 55 seconds; a transaction is left open on the pin store's server")
-    session(f, True, "a transaction left open on the store server, as a backup would")
+    head(f, "The same 44,000 writes for both versions", "800 are sent every second. Bar: writes done. Dark line: writes sent. A fuller bar is better.")
+    session(f, True, "the test holds a transaction open on the store server, as a backup would")
     lane(f, 232, "walpin 0.44", "adds a record, rewrites nothing shared", NEW, t, GREEN)
     lane(f, 352, "walpin 0.43", "rewrites its tenant's row, wading through old versions", OLD, t, RED)
     f.rect((60, 452, 900, 520), fill=WHITE, outline=GREY, width=2, r=12)
