@@ -105,7 +105,7 @@ Once an application writes to the cluster directly, going back through walpin is
 this page: the old cluster still receives the writes while replication runs, but nothing checks that it has them
 before a read.
 
-**Tested** on walpin 0.45.0, PostgreSQL 16, 18 and 19, with both store kinds, on one host, with two proxies under
+**Tested** on walpin 0.45.0 (0.46.0 where the line says so), PostgreSQL 16, 18 and 19, with both store kinds, on one host, with two proxies under
 load and replication stalled 3 seconds in every 8. The ramp was a file unless the line says otherwise:
 
 | What was done | Runs | Writes | Result |
@@ -118,6 +118,8 @@ load and replication stalled 3 seconds in every 8. The ramp was a file unless th
 | The ramp kept in the store, paused, and a change tried while paused (PostgreSQL store) | 9 | 397,019 | the change was refused; none failed, no stale read |
 | Clients behind PgBouncer in transaction pooling mode, repointed to green | 18 | 775,405 | none failed, no stale read |
 | Clients behind PgBouncer in session pooling mode | 6 | 225,344 | the reload moved nobody: the gauge showed all 16 clients until the proxies stopped; 17 writes and 79 reads failed at the stop, then the clients reconnected to green; no stale read |
+| The same, then `SIGUSR1` to both proxies and clients that reopen each connection after about 10 seconds (0.46.0) | 18 | 758,184 | none failed, no stale read; 2,508 connections reopened; both proxies stopped by themselves 7 to 10 seconds after the signal |
+| Steps 1 to 6 with `SIGUSR1` instead of stopping the proxies, and a token on `/metrics` (0.46.0) | 18 | 738,290 | none failed, no stale read; a login tried while draining was refused with a clear message; both proxies stopped by themselves about 2 seconds after the last client left |
 | Steps 1 to 6 with clusters and store on one host and proxies, runners and clients on another | 24 | 922,438 | none failed, no stale read |
 | 32 tenants and 512 clients without pause, data in memory, SQLite store: 1,061 to 1,486 writes a second through the proxies | 3 | 5,131,577 | none failed, no stale read |
 | The same with the PostgreSQL store: 1,158 to 3,314 writes a second through the proxies | 3 | 4,291,313 | the check said "not yet" for longer (17 seconds once, more than 25 asks twice) while drains ran; 105 writes failed on pin store timeouts in 2 runs; stale reads only in the 2 runs where clients left before the check said yes |
@@ -139,8 +141,9 @@ green wrote 31,108 to 45,438 rows a second. A refused login (a client using anot
 an auth file) was logged and counted by the proxy in 6 of 6 runs.
 
 With PgBouncer in session pooling mode, repointing and reloading is not enough: the applications' sessions have
-to end first, and the proxies should stop only when the gauge reads 0. How to end those sessions without errors
-was not tested.
+to end first. Draining the proxies does that without errors when the applications reopen their connections from
+time to time ([procedure](pgbouncer.md#session-pooling-without-errors)). An application that never closes its
+connections has to be restarted.
 
 **Not tested:** the 512-client load on real disks; proxies on more than one host; a slow or lossy network.
 

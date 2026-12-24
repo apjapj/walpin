@@ -66,10 +66,29 @@ from the proxies to the cluster. Tested with 16 clients on PostgreSQL 16, 18 and
   cluster and none on the proxies. 18 runs, 775,405 writes, none failed, no stale read.
 - **Session pooling:** the reload moved nobody, because a client keeps its server connection. The proxies' client
   gauge showed all 16 clients until the proxies were stopped. The stop ended their sessions (17 writes and 79 reads
-  failed in 6 runs); the clients then reconnected through PgBouncer to the cluster. No stale read. How to end those
-  sessions without errors was not tested.
+  failed in 6 runs); the clients then reconnected through PgBouncer to the cluster. No stale read.
 
 In both modes, stop the proxies only when `walpin_proxy_client_connections` reads 0 on each of them.
+
+### Session pooling without errors
+Since 0.46.0 a proxy can [drain](proxy.md#draining-stop-when-the-last-client-has-left), and that gives a
+procedure with no failed statement, if the applications reopen their connections from time to time (a connection
+pool with a maximum lifetime does):
+
+1. `walpin finish` says yes.
+2. Change PgBouncer's database entries to the cluster and `RELOAD`. New server connections now go to the cluster;
+   the old ones stay on the proxies.
+3. Send `SIGUSR1` to each proxy. It refuses new logins and keeps its clients.
+4. Wait. Each client connection that the application closes and reopens lands on the cluster. A proxy stops by
+   itself when its last client has left.
+
+Tested with 16 clients whose connections lived about 10 seconds each, PostgreSQL 16, 18 and 19, both stores:
+18 runs, 758,184 writes, 2,508 connections reopened, no write or read failed, no stale read, and both proxies
+stopped by themselves 7 to 10 seconds after the signal.
+
+An application that never closes its connections stays on the proxy, and the proxy waits for it without limit.
+Restart that application, or stop the proxy and accept that its sessions end with an error. Not tested: a
+client that closes its connection in the middle of a transaction.
 
 ## Try it
 

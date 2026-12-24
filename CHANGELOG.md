@@ -7,6 +7,9 @@
   logged in for two seconds. `/readyz` says "draining"; `walpin_proxy_draining` and
   `walpin_proxy_drain_refused_logins_total` are new; `walpin finish -proxies` marks a draining proxy. For taking a
   proxy out of service at the end of a migration without watching the client gauge.
+- A procedure for ending a migration behind PgBouncer in session pooling mode without failed statements
+  ([PgBouncer](docs/pgbouncer.md#session-pooling-without-errors)): repoint, reload, drain. 18 runs on PostgreSQL 16,
+  18 and 19 with both stores: 758,184 writes, none failed, no stale read. The clients must reopen their connections.
 - `-metrics-token-file` on `walpin proxy` and `walpin run`: `/metrics` then needs `Authorization: Bearer TOKEN`;
   `/healthz` and `/readyz` stay open. `walpin finish -proxies-token-file` sends it. Still plain HTTP.
 - The release workflow attests the archives, `SHA256SUMS` and the image with signed build provenance
