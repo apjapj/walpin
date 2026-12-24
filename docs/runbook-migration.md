@@ -162,7 +162,9 @@ the server logged one error per transaction (450,819 in a 100-second run).
 0.46.0 asks once per transaction instead of twice on PostgreSQL 18 and later, and not at all on older servers.
 With that, 9 more runs: PostgreSQL 16 said yes after 6 to 11 seconds, 19 after 13 to 14, 18 after 10 to 27 (3 of
 3 each), no stale read, and no such error in the servers' logs. On 18 and 19 the apply worker still waited on that
-lock in 14 to 50 of about 200 samples per run, so they remain slower than 16 at this load.
+lock in 14 to 50 of about 200 samples per run, so they remain slower than 16 at this load. With
+`-no-read-detection` on the proxies, which stops the statement, PostgreSQL 18 and 19 said yes after 6 to 10
+seconds (6 of 6 runs), no stale read.
 
 With PgBouncer in session pooling mode, repointing and reloading is not enough: the applications' sessions have
 to end first. Draining the proxies does that without errors when the applications reopen their connections from

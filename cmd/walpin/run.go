@@ -293,6 +293,7 @@ func proxyCmd(args []string) int {
 	tlsClientCA := fs.String("tls-client-ca-file", "", "certificate authorities (PEM): every client must present a certificate signed by one of them, as well as logging in; needs -tls-cert-file")
 	tenantMax := fs.Int("tenant-max-conns", 0, "most transactions one tenant may have open at once; more wait. 0 is no limit")
 	tenantWait := fs.Duration("tenant-max-wait", 30*time.Second, "longest a transaction waits for its tenant's place under -tenant-max-conns before it fails")
+	noReads := fs.Bool("no-read-detection", false, "do not ask the cluster after every transaction whether it wrote (PostgreSQL 18 and later): every transaction then counts as a write, so pins last longer, and the cluster is spared one statement per transaction")
 	reportState := fs.Bool("report-session-state", false, "count and log what clients leave on a connection between transactions (temporary tables, session advisory locks, LISTEN, SQL PREPARE, WITH HOLD cursors); one more query after every transaction")
 	metrics := fs.String("metrics-listen", "", "host:port to serve /metrics, /healthz and /readyz on, over plain HTTP; give -metrics-token-file or keep it private")
 	metricsToken := fs.String("metrics-token-file", "", "file holding a token that a reader of /metrics must send (Authorization: Bearer TOKEN); /healthz and /readyz stay open")
@@ -411,7 +412,7 @@ func proxyCmd(args []string) int {
 		Preferred:          func(t string) pin.Cluster { return rmp.Preferred(*migration, t) },
 		Logf:               log.Printf,
 		Step:               starting.done,
-		ReportSessionState: *reportState, TenantMaxConns: *tenantMax, TenantMaxWait: *tenantWait,
+		ReportSessionState: *reportState, NoReadDetection: *noReads, TenantMaxConns: *tenantMax, TenantMaxWait: *tenantWait,
 
 		AllowIgnoredSettings: *allowIgnored,
 		BeginWait:            *beginWait,

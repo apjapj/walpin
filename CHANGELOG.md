@@ -10,6 +10,10 @@
   runs); with one, `walpin finish` said yes in 6 of 6 runs on PostgreSQL 18 and 19, after 10 to 27 seconds
   (PostgreSQL 16: 6 to 11). The first transaction on each server connection is now counted as `unknown` in
   `walpin_proxy_transactions_total` and treated as a write.
+- `-no-read-detection` on `walpin proxy`: the proxy does not ask the cluster after each transaction whether it
+  wrote. Every transaction counts as a write, as on PostgreSQL 16 and 17, so pins last longer, and the cluster is
+  spared the statement. With 512 clients PostgreSQL 18 and 19 then drained as fast as 16: `walpin finish` said yes
+  after 6 to 10 seconds in 6 of 6 runs.
 - **Drain mode.** `SIGUSR1` makes a proxy refuse new logins (SQLSTATE 57P03, "this walpin proxy is draining and
   takes no new connections"), keep serving the clients it has, and stop by itself with status 0 once none has been
   logged in for two seconds. `/readyz` says "draining"; `walpin_proxy_draining` and

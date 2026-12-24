@@ -58,6 +58,7 @@ walpin proxy -store /var/lib/walpin/pins.db -tenants acme,globex \
 | `-tls-client-ca-file` | none | Certificate authorities (PEM). Every client must present a certificate signed by one of them, and still logs in with its password. See [client certificates](#client-certificates) |
 | `-tenant-max-conns` | 0 (no limit) | Most transactions one tenant may have open at once; more wait for up to `-tenant-max-wait` (30s), then fail and the session ends. Without it one tenant can hold all `-max-conns` connections to a cluster. Metrics `walpin_proxy_tenant_limit_waits_total`, `walpin_proxy_tenant_limit_timeouts_total` |
 | `-report-session-state` | off | Count and log what clients leave on a connection between transactions. See [finding session state](#finding-session-state-before-a-move) |
+| `-no-read-detection` | off | Do not ask the cluster after every transaction whether it wrote (PostgreSQL 18 and later). Every transaction then counts as a write, as on PostgreSQL 16 and 17: pins last longer, and the cluster is spared one statement per transaction. For very many clients, see [limits](#limits) |
 | `-lease-ttl` | 10s | How long a heartbeat keeps the proxy alive |
 | `-max-conns` | 20 | Most connections to each cluster, shared by all clients. Each cluster must allow this many, plus what else connects |
 | `-max-client-conns` | 1000 | Most client connections at once; more are refused with SQLSTATE 53300 ("pg-proxy is at capacity"). Also the most per user. Each costs memory and a file descriptor: raise `ulimit -n` to match |
@@ -886,7 +887,11 @@ Early software, not yet for production use: see [limits](limits.md) and
   transaction: at 512 clients that slowed the other cluster's apply worker enough to hold drains up on 18 and
   later ([runbook](runbook-migration.md#6-ending-the-migration)), and on 16 and 17 it failed each time and the
   server logged an error per transaction. With one statement, 18 and 19 still drain more slowly than 16 at that
-  load.
+  load. `-no-read-detection` stops the statement: every transaction then counts as a write, as on 16 and 17, and
+  18 and 19 drained as fast as 16 in 6 of 6 runs. Use it when a proxy carries hundreds of clients without pause and
+  drains are slow; the price is that a tenant that only reads stays pinned for as long as it does. PostgreSQL
+  offers no other way to learn whether a finished transaction wrote: the count is only available through that
+  one function.
 - **Reads still cost the pin store two writes.** The in-flight record is made
   before the proxy knows whether the transaction will write. Telling reads apart
   shortens pins; it does not reduce store traffic.

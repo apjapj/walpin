@@ -71,6 +71,10 @@ type Config struct {
 	// (temporary tables, session advisory locks, LISTEN, SQL PREPARE, WITH HOLD
 	// cursors), counts it and logs it once for each tenant and kind.
 	ReportSessionState bool
+	// NoReadDetection stops the proxy asking the cluster for the connection's
+	// WAL count after every transaction. Every transaction then counts as a
+	// write, as on a server older than PostgreSQL 18: safe, but pins last longer.
+	NoReadDetection bool
 	// TenantMaxConns is the most transactions one tenant may have open at
 	// once, each of which holds a cluster connection. Further ones wait, for
 	// up to TenantMaxWait (default 30s), and then fail. Zero is no limit: one
@@ -445,7 +449,9 @@ func (b *pinBackend) acquire(ctx context.Context, req session.LinkRequest) (_ se
 	pl.entered = true
 	// Where the connection's WAL count stood when its last transaction through
 	// this proxy ended. If there is none, the transaction will count as a write.
-	pl.walBefore = pl.walKept()
+	if pl.countsWAL() {
+		pl.walBefore = pl.walKept()
+	}
 	return session.AcquiredLink{Link: pl, Meta: ac.Meta}, false, nil
 }
 
@@ -504,7 +510,7 @@ func (l *pinLink) pgConn() *pgconn.PgConn {
 // (PostgreSQL 18 or later, from the version it announced at login).
 func (l *pinLink) countsWAL() bool {
 	pc := l.pgConn()
-	if pc == nil {
+	if pc == nil || l.b.inv.cfg.NoReadDetection {
 		return false
 	}
 	return serverMajor(pc.ParameterStatus("server_version")) >= 18

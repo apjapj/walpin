@@ -68,8 +68,10 @@ type Options struct {
 	BeginWait time.Duration
 	// ReportSessionState, TenantMaxConns, TenantMaxWait: see Config.
 	ReportSessionState bool
-	TenantMaxConns     int
-	TenantMaxWait      time.Duration
+	// NoReadDetection: see Config.
+	NoReadDetection bool
+	TenantMaxConns  int
+	TenantMaxWait   time.Duration
 	// Step, if set, is called as each part of starting ends, to time it.
 	Step func(name string)
 }
@@ -185,7 +187,7 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 	inv, err := New(Config{
 		Store: o.Store, Blue: rt[pin.Blue], Green: rt[pin.Green], Statuses: statuses,
 		LSN: o.LSN, Tenants: o.Tenants, Preferred: o.Preferred, Logf: o.Logf,
-		Holder: o.Store.Holder(), BeginWait: o.BeginWait, ReportSessionState: o.ReportSessionState, TenantMaxConns: o.TenantMaxConns, TenantMaxWait: o.TenantMaxWait,
+		Holder: o.Store.Holder(), BeginWait: o.BeginWait, ReportSessionState: o.ReportSessionState, NoReadDetection: o.NoReadDetection, TenantMaxConns: o.TenantMaxConns, TenantMaxWait: o.TenantMaxWait,
 		// A cluster can refuse a proxy that the store still accepts, for
 		// example when two stores disagree. It cannot recover by itself.
 		Refused: func(c pin.Cluster) {
