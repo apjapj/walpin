@@ -123,6 +123,7 @@ load and replication stalled 3 seconds in every 8. The ramp was a file unless th
 | Steps 1 to 6 with clusters and store on one host and proxies, runners and clients on another | 24 | 922,438 | none failed, no stale read |
 | 32 tenants and 512 clients without pause, data in memory, SQLite store: 1,061 to 1,486 writes a second through the proxies | 3 | 5,131,577 | none failed, no stale read |
 | The same with the PostgreSQL store: 1,158 to 3,314 writes a second through the proxies | 3 | 4,291,313 | the check said "not yet" for longer (17 seconds once, more than 25 asks twice) while drains ran; 105 writes failed on pin store timeouts in 2 runs; stale reads only in the 2 runs where clients left before the check said yes |
+| The same again with the store's activity recorded (0.46.0): PostgreSQL 16 in 4 runs, 18 and 19 in 21 | 25 | 35,672,775 | PostgreSQL 16: yes after 11 to 16 seconds in 4 of 4, no stale read. 18 and 19: yes within 25 seconds in 4 of 21; in the other 17 the check said "not yet" until the clients left, with 99 to 3,905 stale reads per run; 8 writes failed in 3 runs while clients reconnected to green; no pin store timeout |
 | Clients leave although the check says "not yet" (every tenant still on blue) | 6 | 151,334 | none failed; 10,028 to 11,019 stale reads per run, about one read in five |
 | Half the clients never leave and the proxies are stopped | 6 | 217,757 | the gauge showed them (4 on each proxy); 29,497 writes failed after the stop; no stale read |
 | One proxy is never signalled after the last ramp change; it rereads the file by itself | 6 | 227,694 | the check with `-proxies` said yes; none failed, no stale read |
@@ -140,12 +141,21 @@ confirmed write only, so they show walpin's own rate and not a real disk. The sa
 green wrote 31,108 to 45,438 rows a second. A refused login (a client using another user than the proxy's, without
 an auth file) was logged and counted by the proxy in 6 of 6 runs.
 
+In the 17 runs where the check never said yes, the pin store was not what held it back. The pins left on blue
+were all waiting to drain and had no transaction in flight; what they waited for was green confirming that it had
+applied blue's writes, and green's one apply worker was 6 to 18 MB behind blue for as long as the 512 clients
+wrote. A drain gives up after `-drain-timeout` (10 seconds) and is tried again, so the pins stayed and the check
+went on saying "not yet", which was the right answer: the stale reads came from clients that left anyway. When
+the load stopped, green caught up within a second. This happened on PostgreSQL 18 and 19 and in none of the 4
+runs on PostgreSQL 16, and I do not know why. The pin store timeouts of the 3 earlier runs did not come back in
+these 25.
+
 With PgBouncer in session pooling mode, repointing and reloading is not enough: the applications' sessions have
 to end first. Draining the proxies does that without errors when the applications reopen their connections from
 time to time ([procedure](pgbouncer.md#session-pooling-without-errors)). An application that never closes its
 connections has to be restarted.
 
-**Not tested:** the 512-client load on real disks; proxies on more than one host; a slow or lossy network.
+**Not tested:** the 512-client load on real disks, so whether green falls behind in the same way there; proxies on more than one host; a slow or lossy network.
 
 ## What this runbook does not cover
 

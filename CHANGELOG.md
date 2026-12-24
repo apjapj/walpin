@@ -10,6 +10,10 @@
 - A procedure for ending a migration behind PgBouncer in session pooling mode without failed statements
   ([PgBouncer](docs/pgbouncer.md#session-pooling-without-errors)): repoint, reload, drain. 18 runs on PostgreSQL 16,
   18 and 19 with both stores: 758,184 writes, none failed, no stale read. The clients must reopen their connections.
+- Docs: 25 more runs of the 512-client case with the PostgreSQL store. No pin store timeout came back. On
+  PostgreSQL 18 and 19 green's apply worker fell behind under that load in 17 of 21 runs, so drains ran into their
+  deadline and `walpin finish` said "not yet" until the load stopped; not seen on PostgreSQL 16
+  ([runbook](docs/runbook-migration.md#6-ending-the-migration)).
 - `-metrics-token-file` on `walpin proxy` and `walpin run`: `/metrics` then needs `Authorization: Bearer TOKEN`;
   `/healthz` and `/readyz` stay open. `walpin finish -proxies-token-file` sends it. Still plain HTTP.
 - The release workflow attests the archives, `SHA256SUMS` and the image with signed build provenance
