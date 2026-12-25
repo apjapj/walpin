@@ -75,6 +75,10 @@ type Config struct {
 	// WAL count after every transaction. Every transaction then counts as a
 	// write, as on a server older than PostgreSQL 18: safe, but pins last longer.
 	NoReadDetection bool
+	// WriteWindow: after a transaction of a tenant is measured to have written,
+	// the tenant's transactions are counted as writes for this long without
+	// asking the cluster. Zero always asks.
+	WriteWindow time.Duration
 	// TenantMaxConns is the most transactions one tenant may have open at
 	// once, each of which holds a cluster connection. Further ones wait, for
 	// up to TenantMaxWait (default 30s), and then fail. Zero is no limit: one
@@ -86,6 +90,8 @@ type Config struct {
 // Inventory implements server.Inventory: one logical database per tenant.
 type Inventory struct {
 	cfg Config
+	// lastWrite: tenant -> *atomic.Int64, when it was last measured to write.
+	lastWrite sync.Map
 	// tenants is replaced whole when the list is reloaded.
 	tenants atomic.Pointer[map[string]bool]
 	stats   stats
@@ -115,8 +121,8 @@ func (i *Inventory) Close() {
 
 // stats counts what the proxy did since it started.
 type stats struct {
-	// txns[cluster][kind]: kind 0 read, 1 write, 2 unknown (counted as a write).
-	txns        [2][3]atomic.Uint64
+	// txns[cluster][kind]: kind 0 read, 1 write, 2 unknown and 3 assumed (both counted as writes).
+	txns        [2][4]atomic.Uint64
 	beginErrors atomic.Uint64
 	// clients is the number of client connections that are logged in now.
 	clients atomic.Int64
@@ -143,10 +149,10 @@ func clusterIndex(c pin.Cluster) int {
 
 // WriteMetrics writes the proxy's counters in the Prometheus text format.
 func (i *Inventory) WriteMetrics(w io.Writer) {
-	fmt.Fprintln(w, "# HELP walpin_proxy_transactions_total Transactions run through the proxy, by cluster and kind. Unknown ones are treated as writes.")
+	fmt.Fprintln(w, "# HELP walpin_proxy_transactions_total Transactions run through the proxy, by cluster and kind. Unknown ones (no earlier count on the connection) and assumed ones (the tenant was seen to write within -write-window, so the cluster was not asked) are treated as writes.")
 	fmt.Fprintln(w, "# TYPE walpin_proxy_transactions_total counter")
 	for _, c := range []pin.Cluster{pin.Blue, pin.Green} {
-		for k, name := range []string{"read", "write", "unknown"} {
+		for k, name := range []string{"read", "write", "unknown", "assumed"} {
 			fmt.Fprintf(w, "walpin_proxy_transactions_total{cluster=%q,kind=%q} %d\n", c, name, i.stats.txns[clusterIndex(c)][k].Load())
 		}
 	}
@@ -506,6 +512,25 @@ func (l *pinLink) pgConn() *pgconn.PgConn {
 	return c.Conn().Conn().PgConn()
 }
 
+// sawWrite notes that a transaction of the tenant was measured to have written.
+func (i *Inventory) sawWrite(tenant string) {
+	if i.cfg.WriteWindow <= 0 {
+		return
+	}
+	v, _ := i.lastWrite.LoadOrStore(tenant, new(atomic.Int64))
+	v.(*atomic.Int64).Store(time.Now().UnixNano())
+}
+
+// wroteLately reports whether the tenant was measured to write within WriteWindow.
+// Only measured writes count: assumed ones do not keep the window open.
+func (i *Inventory) wroteLately(tenant string) bool {
+	if i.cfg.WriteWindow <= 0 {
+		return false
+	}
+	v, ok := i.lastWrite.Load(tenant)
+	return ok && time.Since(time.Unix(0, v.(*atomic.Int64).Load())) < i.cfg.WriteWindow
+}
+
 // countsWAL reports whether the server has per-connection WAL counts
 // (PostgreSQL 18 or later, from the version it announced at login).
 func (l *pinLink) countsWAL() bool {
@@ -678,8 +703,16 @@ func (l *pinLink) Release() error {
 // afterLeave is the rest of Release for a connection that has left the guard.
 func (l *pinLink) afterLeave() error {
 	cfg := l.b.inv.cfg
-	read, known := false, false
-	if l.countsWAL() {
+	read, known, assumed := false, false, false
+	switch {
+	case !l.countsWAL():
+	case l.b.inv.wroteLately(l.b.tenant):
+		// The tenant was seen to write a moment ago: its pin is moving anyway,
+		// so the cluster is spared the question and this counts as a write.
+		// The count kept on the connection goes stale, which can only make
+		// the next transaction asked about look like a write.
+		assumed = true
+	default:
 		// A transaction wrote nothing if the count did not move.
 		after, err := l.query(context.Background(), walRecords)
 		if err != nil {
@@ -687,6 +720,9 @@ func (l *pinLink) afterLeave() error {
 		}
 		if after != "" && l.walBefore != "" {
 			read, known = after == l.walBefore, true
+			if !read {
+				l.b.inv.sawWrite(l.b.tenant)
+			}
 		}
 		l.keepWAL(after)
 	}
@@ -703,12 +739,15 @@ func (l *pinLink) afterLeave() error {
 		cfg.Logf("tenant %s: cannot clean the connection, closing it: %v", l.b.tenant, strings.TrimSpace(err.Error()))
 		l.Link.ForceClose()
 	}
-	return l.finish(read, known)
+	return l.finishAs(read, known, assumed)
 }
 
 // finish returns the connection and records the end of the transaction in the
 // store; read and known say whether the transaction was seen to write nothing.
-func (l *pinLink) finish(read, known bool) error {
+func (l *pinLink) finish(read, known bool) error { return l.finishAs(read, known, false) }
+
+// finishAs is finish; assumed marks a transaction counted as a write without asking the cluster.
+func (l *pinLink) finishAs(read, known, assumed bool) error {
 	err := l.Link.Release()
 	l.once.Do(func() {
 		if l.free != nil {
@@ -718,6 +757,8 @@ func (l *pinLink) finish(read, known bool) error {
 		switch {
 		case read:
 			kind = 0
+		case assumed:
+			kind = 3
 		case !known:
 			kind = 2
 		}

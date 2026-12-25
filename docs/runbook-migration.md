@@ -177,9 +177,15 @@ rows. With the clusters' data on a disk (one NVMe disk)
 the effect was not seen at 512 clients: yes after 6 to 8 seconds on 18 and 19 with read detection, 7 to 11
 without, 7 to 11 on 16 (10 runs). The disk slows every commit, so fewer statements reach that lock.
 
+0.46.0 therefore also has a write window (`-write-window`, 1 second by default): once a tenant is measured to
+have written, the proxy does not ask about its transactions for that long and counts them as writes. With it,
+PostgreSQL 18 and 19 said yes after 4 to 10 seconds in 8 of 8 runs and 16 after 7 and 9, no stale read; 99% of
+the transactions were not asked about. In the same batch, with `-write-window 0`, PostgreSQL 18 said yes after
+10 to 14 seconds in 3 runs and never in the fourth (437 stale reads) ([proxy](proxy.md#limits)).
+
 The few failed writes of the 512-client runs had another cause: the proxies' `-max-pending-logins`. The load tool
 connects 256 clients to each proxy in the same second, and a proxy of that build closed logins beyond that limit (100 by
-default) without a message; 0.46.0 refuses them with an error, logs and counts them. With that build and the default limit, 4 of 6 runs
+default) without a message; 0.46.0 refuses them with an error, logs and counts them, and its default limit is `-max-client-conns`. With a limit of 100 set by hand, 4 of 6 runs
 had refusals (14 to 52 per proxy) and none had a failed write: a refused client went on to the other proxy in
 its connection string. At a limit of 10: 2,323 refusals, 339 failed writes, each with the proxy's message. With the default, writes failed in 7 of 29 runs (1 to 4 in each); with a limit of
 1,000, none in 12 of 12; with a limit of 10, 324 writes failed in one run

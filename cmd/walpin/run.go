@@ -294,6 +294,7 @@ func proxyCmd(args []string) int {
 	tenantMax := fs.Int("tenant-max-conns", 0, "most transactions one tenant may have open at once; more wait. 0 is no limit")
 	tenantWait := fs.Duration("tenant-max-wait", 30*time.Second, "longest a transaction waits for its tenant's place under -tenant-max-conns before it fails")
 	noReads := fs.Bool("no-read-detection", false, "do not ask the cluster after every transaction whether it wrote (PostgreSQL 18 and later): every transaction then counts as a write, so pins last longer, and the cluster is spared one statement per transaction")
+	writeWindow := fs.Duration("write-window", time.Second, "PostgreSQL 18 and later: after a tenant is seen to write, count its transactions as writes for this long without asking the cluster (0: ask after every transaction)")
 	reportState := fs.Bool("report-session-state", false, "count and log what clients leave on a connection between transactions (temporary tables, session advisory locks, LISTEN, SQL PREPARE, WITH HOLD cursors); one more query after every transaction")
 	metrics := fs.String("metrics-listen", "", "host:port to serve /metrics, /healthz and /readyz on, over plain HTTP; give -metrics-token-file or keep it private")
 	metricsToken := fs.String("metrics-token-file", "", "file holding a token that a reader of /metrics must send (Authorization: Bearer TOKEN); /healthz and /readyz stay open")
@@ -301,7 +302,7 @@ func proxyCmd(args []string) int {
 	lease := fs.Duration("lease-ttl", 10*time.Second, "how long a heartbeat keeps this proxy alive; after that the runner reaps it")
 	maxConns := fs.Int("max-conns", 20, "most connections the proxy keeps to each cluster, shared by all clients")
 	maxClients := fs.Int("max-client-conns", 1000, "most client connections admitted at once; more are refused (SQLSTATE 53300)")
-	maxPending := fs.Int("max-pending-logins", 100, "most connections negotiating TLS or logging in at once; more are refused with an error, logged and counted")
+	maxPending := fs.Int("max-pending-logins", 0, "most connections negotiating TLS or logging in at once; a login that finds more is refused with an error, logged and counted (0: the same as -max-client-conns)")
 	allowIgnored := fs.Bool("allow-ignored-settings", false, "let in clients that ask for connection settings the proxy cannot apply, with a warning, instead of refusing them")
 	beginWait := fs.Duration("begin-wait", 5*time.Second, "how long to retry a transaction that cannot start (pin store or cluster briefly unreachable) before the client's session ends; 0 fails at once")
 	fs.Parse(args)
@@ -319,8 +320,8 @@ func proxyCmd(args []string) int {
 		fmt.Fprintln(os.Stderr, "walpin proxy: -max-conns must be 1 to 10000")
 		return 2
 	}
-	if *maxClients < 1 || *maxClients > 1000000 || *maxPending < 1 || *maxPending > 100000 {
-		fmt.Fprintln(os.Stderr, "walpin proxy: -max-client-conns must be 1 to 1000000 and -max-pending-logins 1 to 100000")
+	if *maxClients < 1 || *maxClients > 1000000 || *maxPending < 0 || *maxPending > 100000 {
+		fmt.Fprintln(os.Stderr, "walpin proxy: -max-client-conns must be 1 to 1000000 and -max-pending-logins 0 to 100000")
 		return 2
 	}
 	if *blue == "" || *green == "" || (*tenants == "" && *tenantsFile == "") || *percent < 0 || *percent > 100 {
@@ -412,7 +413,7 @@ func proxyCmd(args []string) int {
 		Preferred:          func(t string) pin.Cluster { return rmp.Preferred(*migration, t) },
 		Logf:               log.Printf,
 		Step:               starting.done,
-		ReportSessionState: *reportState, NoReadDetection: *noReads, TenantMaxConns: *tenantMax, TenantMaxWait: *tenantWait,
+		ReportSessionState: *reportState, NoReadDetection: *noReads, WriteWindow: *writeWindow, TenantMaxConns: *tenantMax, TenantMaxWait: *tenantWait,
 
 		AllowIgnoredSettings: *allowIgnored,
 		BeginWait:            *beginWait,

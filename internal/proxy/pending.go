@@ -2,16 +2,15 @@ package proxy
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-// loginGate bounds the connections that are still logging in. The library can
-// do that itself, but it closes the extra ones without a word and tells nobody;
-// through this hook the client gets an error message, and the proxy logs and
-// counts the refusal.
+// loginGate counts the connections that are still logging in, so that a login
+// that finds too many can be refused with a message, logged and counted. The
+// library has a limit of its own, but it closes the extra connections without
+// a word and tells nobody; that one is kept far above this one, against floods.
 //
 // The library runs every connection inside Run, from accept to close. A
 // connection is logging in while it is inside Run and not yet a session.
@@ -28,17 +27,17 @@ type loginGate struct {
 	told   int64 // refusals already reported in the log
 }
 
-var errTooManyLogins = errors.New("proxy: too many connections logging in at once")
-
+// Run only counts: the refusal is made at login, where the client can be told why.
 func (g *loginGate) Run(_ context.Context, serve func()) error {
-	n := g.inside.Add(1)
+	g.inside.Add(1)
 	defer g.inside.Add(-1)
-	if int(n)-g.sessions() > g.limit {
-		g.refuse()
-		return errTooManyLogins
-	}
 	serve()
 	return nil
+}
+
+// over reports whether more connections are logging in than the limit, the caller's included.
+func (g *loginGate) over() bool {
+	return g != nil && int(g.inside.Load())-g.sessions() > g.limit
 }
 
 // refuse counts one refusal and logs the first, then at most one line every ten seconds.
@@ -54,7 +53,7 @@ func (g *loginGate) refuse() {
 		return
 	}
 	if g.told == 0 {
-		g.logf("login refused: more than %d connections were logging in at once (-max-pending-logins). The client is told to retry. Raise the limit if this many clients may connect together; walpin_proxy_pending_refused_logins_total counts these (logged at most every 10 s)", g.limit)
+		g.logf("login refused: more than %d connections were logging in at once (-max-pending-logins). The client is told to try again. Raise the limit if this many clients may connect together; walpin_proxy_pending_refused_logins_total counts these (logged at most every 10 s)", g.limit)
 	} else {
 		g.logf("%d more logins refused since the last report: more than %d logging in at once (-max-pending-logins); %d in all", total-g.told, g.limit, total)
 	}

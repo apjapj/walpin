@@ -56,8 +56,9 @@ type Options struct {
 	// refused with SQLSTATE 53300. Default 1000.
 	MaxClientConns int32
 	// MaxPendingLogins bounds connections still negotiating TLS or logging in;
-	// more are refused with an error message, logged and counted. Beyond ten
-	// times as many (at least 1000) they are closed without a word. Default 100.
+	// a login that finds more is refused with an error message, logged and
+	// counted. Beyond ten times as many (at least 1000) connections are closed
+	// without a word. Default: MaxClientConns.
 	MaxPendingLogins int
 	// MaxConns per cluster. Default 20.
 	MaxConns int32
@@ -69,8 +70,9 @@ type Options struct {
 	BeginWait time.Duration
 	// ReportSessionState, TenantMaxConns, TenantMaxWait: see Config.
 	ReportSessionState bool
-	// NoReadDetection: see Config.
+	// NoReadDetection and WriteWindow: see Config.
 	NoReadDetection bool
+	WriteWindow     time.Duration
 	TenantMaxConns  int
 	TenantMaxWait   time.Duration
 	// Step, if set, is called as each part of starting ends, to time it.
@@ -126,7 +128,7 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 		o.MaxClientConns = 1000
 	}
 	if o.MaxPendingLogins <= 0 {
-		o.MaxPendingLogins = 100
+		o.MaxPendingLogins = int(o.MaxClientConns)
 	}
 	if o.Guard == nil {
 		return nil, errors.New("proxy: Guard is required")
@@ -189,7 +191,7 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 	inv, err := New(Config{
 		Store: o.Store, Blue: rt[pin.Blue], Green: rt[pin.Green], Statuses: statuses,
 		LSN: o.LSN, Tenants: o.Tenants, Preferred: o.Preferred, Logf: o.Logf,
-		Holder: o.Store.Holder(), BeginWait: o.BeginWait, ReportSessionState: o.ReportSessionState, NoReadDetection: o.NoReadDetection, TenantMaxConns: o.TenantMaxConns, TenantMaxWait: o.TenantMaxWait,
+		Holder: o.Store.Holder(), BeginWait: o.BeginWait, ReportSessionState: o.ReportSessionState, NoReadDetection: o.NoReadDetection, WriteWindow: o.WriteWindow, TenantMaxConns: o.TenantMaxConns, TenantMaxWait: o.TenantMaxWait,
 		// A cluster can refuse a proxy that the store still accepts, for
 		// example when two stores disagree. It cannot recover by itself.
 		Refused: func(c pin.Cluster) {
@@ -316,10 +318,19 @@ func (p *Proxy) WriteMetrics(w io.Writer) {
 	fmt.Fprintf(w, "walpin_proxy_drain_refused_logins_total %d\n", p.drainRefused.Load())
 }
 
-// gate refuses every login while the proxy drains, and says so to the client.
+// gate refuses every login while the proxy drains, and a login that finds too
+// many others in progress, and says so to the client.
 func (p *Proxy) gate(login authFunc) authFunc {
 	return func(ctx context.Context, r listener.StartupRequest, res listener.StartupResult[server.ResolvedStartup], ex protocol.Exchange) (listener.AuthenticationResult, error) {
 		if !p.draining.Load() {
+			if p.pending.over() {
+				p.pending.refuse()
+				// 53300 is too_many_connections: clients and pools retry it.
+				_ = ex.Send(&pgproto3.ErrorResponse{Severity: "FATAL", SeverityUnlocalized: "FATAL", Code: "53300",
+					Message: fmt.Sprintf("too many connections are logging in to this walpin proxy at once (more than %d)", p.pending.limit),
+					Hint:    "Try again. The proxy's -max-pending-logins sets the limit."})
+				return listener.AuthenticationResult{}, listener.ErrAuthenticationFailed
+			}
 			return login(ctx, r, res, ex)
 		}
 		p.drainRefused.Add(1)

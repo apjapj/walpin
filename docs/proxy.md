@@ -59,10 +59,11 @@ walpin proxy -store /var/lib/walpin/pins.db -tenants acme,globex \
 | `-tenant-max-conns` | 0 (no limit) | Most transactions one tenant may have open at once; more wait for up to `-tenant-max-wait` (30s), then fail and the session ends. Without it one tenant can hold all `-max-conns` connections to a cluster. Metrics `walpin_proxy_tenant_limit_waits_total`, `walpin_proxy_tenant_limit_timeouts_total` |
 | `-report-session-state` | off | Count and log what clients leave on a connection between transactions. See [finding session state](#finding-session-state-before-a-move) |
 | `-no-read-detection` | off | Do not ask the cluster after every transaction whether it wrote (PostgreSQL 18 and later). Every transaction then counts as a write, as on PostgreSQL 16 and 17: pins last longer, and the cluster is spared one statement per transaction. For very many clients, see [limits](#limits) |
+| `-write-window` | 1s | PostgreSQL 18 and later: after a tenant is seen to write, its transactions count as writes for this long without the cluster being asked. 0 asks after every transaction. See [limits](#limits) |
 | `-lease-ttl` | 10s | How long a heartbeat keeps the proxy alive |
 | `-max-conns` | 20 | Most connections to each cluster, shared by all clients. Each cluster must allow this many, plus what else connects |
 | `-max-client-conns` | 1000 | Most client connections at once; more are refused with SQLSTATE 53300 ("pg-proxy is at capacity"). Also the most per user. Each costs memory and a file descriptor: raise `ulimit -n` to match |
-| `-max-pending-logins` | 100 | Most connections still negotiating TLS or logging in. One more is refused with an error message (SQLSTATE 08006, "... experiencing high load ... Please retry."), logged, and counted in `walpin_proxy_pending_refused_logins_total`. Set it to at least the number of clients that may connect in the same moment, see [limits](#limits) |
+| `-max-pending-logins` | same as `-max-client-conns` | Most connections still negotiating TLS or logging in. A login that finds more is refused with an error (SQLSTATE 53300, "too many connections are logging in to this walpin proxy at once"), logged, and counted in `walpin_proxy_pending_refused_logins_total`. See [limits](#limits) |
 | `-begin-wait` | 5s | How long a transaction that cannot start is retried before the client's session ends, see [Limits](#limits). 0 fails at once |
 | `-allow-ignored-settings` | off | Warn instead of refusing, see [client settings](#client-settings) |
 
@@ -890,22 +891,31 @@ Early software, not yet for production use: see [limits](limits.md) and
   load. `-no-read-detection` stops the statement: every transaction then counts as a write, as on 16 and 17, and
   18 and 19 drained as fast as 16 in 6 of 6 runs. In the tests read detection made no difference at 64 and 128
   clients, slowed drains at 256 (10 to 18 seconds against 4 to 7), and at 512 four runs of 30 did not finish (all on PostgreSQL 18); with
-  the clusters' data on a disk it made no difference at 512 either. Use it when a proxy carries some 200 or more
-  clients without pause and drains are slow; the price is that a tenant that only reads stays pinned for as long as it does. PostgreSQL
+  the clusters' data on a disk it made no difference at 512 either. Those figures are without the write window (below), which
+  removes most of the questions for tenants that write. Use `-no-read-detection` when drains are still slow with
+  it, for example with very many clients that mostly read; the price is that a tenant that only reads stays pinned for as long as it does. PostgreSQL
   offers no other way to learn whether a finished transaction wrote: the count is only available through that
   one function.
-- **Logins beyond `-max-pending-logins` are refused.** The limit (100 by default) bounds connections that have
-  not finished logging in; clients already logged in do not count. One more gets a PostgreSQL error, SQLSTATE
-  08006 with the library's text "This pg-proxy instance is experiencing high load and has rejected the connection
-  as a protection. Please retry.", the proxy logs it (the first, then at most one line every ten seconds) and
-  counts it in `walpin_proxy_pending_refused_logins_total`. A client that asks for TLS first is answered "no TLS"
-  instead of the message, so a client that insists on TLS reports a TLS error; the log and the counter still say
-  what happened. It matters when a whole pool connects at once, after a proxy restart or a failover: set the
-  limit to the largest number of clients that may connect together. Before 0.46.0 such logins were closed
+- **Logins beyond `-max-pending-logins` are refused.** The limit bounds connections that have not finished
+  logging in; clients already logged in do not count. By default it equals `-max-client-conns`, so every client
+  the proxy can hold may connect at the same moment. A login that finds more in progress gets a PostgreSQL error,
+  SQLSTATE 53300, "too many connections are logging in to this walpin proxy at once (more than N)", over TLS
+  as well; the proxy logs it (the first, then at most one line every ten seconds) and counts it in
+  `walpin_proxy_pending_refused_logins_total`. Before 0.46.0 the default was 100 and such logins were closed
   without a message, a log line or a metric: with 256 clients connecting to each proxy in the same second,
-  writes failed in 7 of 29 runs at the default, in none of 12 at 1,000, and 324 failed in one run at 10. As a
-  guard against a flood, connections beyond ten times the limit (at least 1,000) at once are still closed
-  without a word.
+  writes failed in 7 of 29 runs. As a guard against a flood, connections beyond ten times the limit (at least
+  1,000) at once are still closed without a word. A lower limit makes sense where logins are expensive (TLS,
+  SCRAM) and clients retry.
+- **A read just after a write counts as a write (`-write-window`, 1 second).** Once a tenant is measured to have
+  written, the proxy does not ask the cluster about that tenant's transactions for the window and counts them as
+  writes (`kind="assumed"` in `walpin_proxy_transactions_total`): its pin moves on to the cluster's position at
+  the end of each. Only measured writes open the window, so a tenant that stops writing is asked about again
+  within the window and its reads are reads again. This is what keeps the question off a busy cluster: with 512
+  clients writing without pause, 99% of transactions were not asked about, and `walpin finish` said yes after 4
+  to 10 seconds on PostgreSQL 18 and 19 in 8 of 8 runs (16: 7 and 9), against 10 to 14 seconds and one run that
+  never finished with `-write-window 0` (4 runs). The price: a tenant that reads within the window after a
+  write stays pinned until the other cluster has confirmed the position at that read, a little later than its
+  write. `-write-window 0` restores the question after every transaction.
 - **Reads still cost the pin store two writes.** The in-flight record is made
   before the proxy knows whether the transaction will write. Telling reads apart
   shortens pins; it does not reduce store traffic.

@@ -348,10 +348,10 @@ TLS, so on a network you do not trust put a TLS-terminating proxy in front, or k
 | `walpin_store_call_wait_seconds`, `walpin_store_call_run_seconds` | PostgreSQL store only, histograms: how long this process's calls waited for a pooled connection, and then ran. Long runs point at the store or its disk; long waits at a full pool, often a result of them. The heartbeat is not counted |
 | `walpin_store_call_timeouts_total` | PostgreSQL store only: calls that ran out of time |
 | `walpin_store_connections{state}` | PostgreSQL store only: connections `in_use`, and `max` |
-| `walpin_proxy_transactions_total{cluster,kind}` | The proxy: read, write or unknown (counted as a write) |
+| `walpin_proxy_transactions_total{cluster,kind}` | The proxy: read, write, unknown (no earlier count on the connection) or assumed (the tenant wrote within `-write-window`, so the cluster was not asked); the last two are counted as writes |
 | `walpin_proxy_denied_logins_total` | The proxy: logins refused because the user may not use that [tenant](proxy.md#limiting-a-user-to-some-tenants) (only with `-auth-file`) |
 | `walpin_proxy_failed_logins_total` | The proxy: logins that failed the user check (unknown user, wrong password, or without an auth file a user other than the proxy's own). The log names each user once |
-| `walpin_proxy_pending_refused_logins_total` | The proxy: logins refused because more than `-max-pending-logins` connections were logging in at once. Above 0: raise the limit to the size of the largest pool that connects together |
+| `walpin_proxy_pending_refused_logins_total` | The proxy: logins refused because more than `-max-pending-logins` connections were logging in at once. Above 0 with a limit you lowered: raise it to the size of the largest pool that connects together |
 | `walpin_proxy_client_connections` | The proxy: clients logged in now. 0 on every proxy means no application uses walpin any more |
 | `walpin_proxy_begin_errors_total` | The proxy: transactions that could not start, after `-begin-wait`; each ended a client session |
 | `walpin_proxy_begin_waited_total` | The proxy: transactions that started after at least one retry |

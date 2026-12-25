@@ -34,7 +34,7 @@ func TestPendingLoginsRefusedWithMessage(t *testing.T) {
 	defer idle.Close()
 	time.Sleep(200 * time.Millisecond)
 	_, err = pgx.Connect(e.ctx, dsn)
-	if err == nil || !strings.Contains(err.Error(), "high load") {
+	if err == nil || !strings.Contains(err.Error(), "too many connections are logging in") || !strings.Contains(err.Error(), "53300") {
 		t.Fatalf("login beyond the limit: got %v, want the refusal message", err)
 	}
 	var m strings.Builder

@@ -19,11 +19,18 @@
   of 30 runs at 512 on PostgreSQL 18 and 19 (the four misses on 18); with the data on a disk the effect was not seen. The failed writes
   when 512 clients connect at once come from `-max-pending-logins` (100): logins beyond it were closed without a
   message, a log line or a metric ([proxy](docs/proxy.md#limits)).
+- **`-write-window` (1 second by default).** On PostgreSQL 18 and later, once a tenant is measured to have
+  written, the proxy does not ask the cluster about that tenant's transactions for the window and counts them as
+  writes (`kind="assumed"` in `walpin_proxy_transactions_total`). A read within a second of a write of the same
+  tenant therefore moves its pin on; tenants that only read are unaffected. With 512 clients `walpin finish` said
+  yes after 4 to 10 seconds on PostgreSQL 18 and 19 in 8 of 8 runs; with `-write-window 0`, the behaviour before,
+  after 10 to 14 seconds in 3 runs on 18 and never in a fourth.
 - **Logins beyond `-max-pending-logins` are no longer closed in silence.** The client gets an error (SQLSTATE
-  08006, "... experiencing high load ... Please retry."), the proxy logs the refusal (the first, then at most one
-  line every ten seconds) and counts it in the new `walpin_proxy_pending_refused_logins_total`. Clients already
-  logged in do not count towards the limit. Connections beyond ten times the limit (at least 1,000) at once are
-  still closed without a word, as a guard against a flood.
+  53300, "too many connections are logging in to this walpin proxy at once"), over TLS as well; the proxy logs
+  the refusal (the first, then at most one line every ten seconds) and counts it in the new
+  `walpin_proxy_pending_refused_logins_total`. Clients already logged in do not count towards the limit, and the
+  default is now `-max-client-conns` instead of 100. Connections beyond ten times the limit (at least 1,000) at
+  once are still closed without a word, as a guard against a flood.
 - **Drain mode.** `SIGUSR1` makes a proxy refuse new logins (SQLSTATE 57P03, "this walpin proxy is draining and
   takes no new connections"), keep serving the clients it has, and stop by itself with status 0 once none has been
   logged in for two seconds. `/readyz` says "draining"; `walpin_proxy_draining` and
