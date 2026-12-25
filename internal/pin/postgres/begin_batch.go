@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -209,7 +210,12 @@ func (s *Store) flushBegins(all []*beginReq) {
 			}
 		}
 		if len(live) > 0 {
+			start := time.Now()
 			s.beginMany(live, true)
+			waited := time.Since(start)
+			for range live {
+				s.beginWaited.Add(waited)
+			}
 		}
 	}
 }

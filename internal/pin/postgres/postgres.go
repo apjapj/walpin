@@ -34,6 +34,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/apjapj/walpin"
+	"github.com/apjapj/walpin/internal/hist"
 	"github.com/apjapj/walpin/internal/pin"
 )
 
@@ -116,8 +117,10 @@ type Store struct {
 	clock     clock
 	// victims counts the times the server rolled a call back to break a deadlock and it was run again.
 	victims atomic.Int64
-	// beginWaits counts the Begins of a batch that had to wait for their tenant's lock on their own.
-	beginWaits atomic.Int64
+	// beginWaits counts the Begins of a batch that had to wait for their tenant's lock on their own,
+	// and beginWaited how long each then took.
+	beginWaits  atomic.Int64
+	beginWaited hist.Histogram
 	// rotated is when this store last looked for a table to empty, rotateOK when one
 	// last went well (both this host's clock, nanoseconds), rotateFails how often not.
 	rotated, rotateOK, rotateFails atomic.Int64
@@ -593,6 +596,14 @@ func (s *Store) FinishDrain(ctx context.Context, tenant string, id pin.DrainID, 
 		return err
 	})
 	return done && err == nil, err
+}
+
+// InFlight implements pin.Busy.
+func (s *Store) InFlight(ctx context.Context, tenant string) (n int, err error) {
+	err = s.timed(ctx, func(ctx context.Context, q *pgxpool.Conn) error {
+		return q.QueryRow(ctx, "SELECT count(*) FROM walpin_store.inflight WHERE tenant = $1", tenant).Scan(&n)
+	})
+	return n, err
 }
 
 // CancelDrain implements pin.Store.

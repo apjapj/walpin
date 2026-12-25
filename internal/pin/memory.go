@@ -253,3 +253,13 @@ func (s *Memory) Reap(_ context.Context, holder HolderID, at map[Cluster]LSN) (i
 	l.reaped = true
 	return n, nil
 }
+
+// InFlight implements Busy.
+func (s *Memory) InFlight(_ context.Context, tenant string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e := s.pins[tenant]; e != nil {
+		return len(e.inFlight), nil
+	}
+	return 0, nil
+}

@@ -134,3 +134,13 @@ func (s *Store) writeBatchMetrics(w io.Writer) {
 		one("complete", q.batches.Load(), q.multi.Load(), q.calls.Load())
 	}
 }
+
+func (s *Store) writeBeginWaitMetrics(w io.Writer) {
+	if s.begins == nil {
+		return
+	}
+	fmt.Fprintln(w, "# HELP walpin_store_begin_lock_waits_total Transaction starts in a batch whose tenant's lock was not free, because a drain or a release had it or was waiting for it; each was then written on its own.")
+	fmt.Fprintln(w, "# TYPE walpin_store_begin_lock_waits_total counter")
+	fmt.Fprintf(w, "walpin_store_begin_lock_waits_total %d\n", s.beginWaits.Load())
+	s.beginWaited.Write(w, "walpin_store_begin_lock_wait_seconds", "How long those starts then took, waiting for the lock included.")
+}

@@ -91,7 +91,7 @@ func run(args []string) int {
 	}
 	defer c.Close()
 	cfg := runner.Config{Store: s, Positions: c, Fencer: c, Recorder: c, Pruner: c, Interval: *interval, Logf: log.Printf}
-	stats := &runner.DrainStats{}
+	stats := runner.NewDrainStats()
 	held := &runner.HeldStats{}
 	var followed *followedRamp
 	var rs rampStore
@@ -197,11 +197,7 @@ func run(args []string) int {
 			if followed != nil {
 				followed.writeMetrics(w)
 			}
-			fmt.Fprintln(w, "# HELP walpin_runner_drains_total Automatic drains of busy tenants, by outcome.")
-			fmt.Fprintln(w, "# TYPE walpin_runner_drains_total counter")
-			fmt.Fprintf(w, "walpin_runner_drains_total{outcome=\"started\"} %d\n", stats.Started.Load())
-			fmt.Fprintf(w, "walpin_runner_drains_total{outcome=\"done\"} %d\n", stats.Done.Load())
-			fmt.Fprintf(w, "walpin_runner_drains_total{outcome=\"failed\"} %d\n", stats.Failed.Load())
+			stats.WriteMetrics(w)
 			fmt.Fprintln(w, "# HELP walpin_runner_held_seconds How long the runner has held every pin and drain back because the pin store's timeline is not recorded yet; 0 if it is not held. Alert when it stays above a few minutes.")
 			fmt.Fprintln(w, "# TYPE walpin_runner_held_seconds gauge")
 			fmt.Fprintf(w, "walpin_runner_held_seconds %.0f\n", held.Seconds())

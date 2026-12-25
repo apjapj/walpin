@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.47.0 - 2026-12-25
+### Added
+- **Where a drain's time goes.** The runner now times the three parts of every drain: `start` (the wait for
+  transaction starts under way), `transactions` (the wait for those in flight to end) and `replication` (the wait
+  for the other cluster to confirm the tenant's last write). The log line of each drain has the three times, and
+  `/metrics` has `walpin_runner_drain_seconds` and `walpin_runner_drain_phase_seconds{phase}` as histograms. A
+  drain holds its tenant's new transactions for all of that time, so these say how long clients waited and why.
+- **Transaction starts that waited for a tenant's lock**, PostgreSQL store:
+  `walpin_store_begin_lock_waits_total` counts the starts in a batch whose tenant's lock was not free because a
+  drain or a release had it, and `walpin_store_begin_lock_wait_seconds` is how long each then took.
+
 ## 0.46.0 - 2026-12-25
 ### Added
 - **Fixed: the proxy's WAL-count statement.** To tell reads from writes the proxy asked the cluster for the

@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/apjapj/walpin/internal/hist"
 	"github.com/apjapj/walpin/internal/pin"
 	"github.com/apjapj/walpin/internal/release"
 )
@@ -37,6 +39,36 @@ type DrainConfig struct {
 // DrainStats counts drains since the runner started.
 type DrainStats struct {
 	Started, Done, Failed atomic.Uint64
+	// Of the drains done: how long each held its tenant's new transactions,
+	// and where that time went.
+	Held, Start, Transactions, Replication hist.Histogram
+}
+
+// drainBounds are the histograms' upper bounds in seconds: a drain may take as
+// long as -drain-timeout.
+var drainBounds = []float64{0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}
+
+// NewDrainStats returns counters with their histograms set up.
+func NewDrainStats() *DrainStats {
+	s := &DrainStats{}
+	for _, h := range []*hist.Histogram{&s.Held, &s.Start, &s.Transactions, &s.Replication} {
+		h.Bounds = drainBounds
+	}
+	return s
+}
+
+// WriteMetrics writes the drain counters and times in the Prometheus text format.
+func (s *DrainStats) WriteMetrics(w io.Writer) {
+	fmt.Fprintln(w, "# HELP walpin_runner_drains_total Automatic drains of busy tenants, by outcome.")
+	fmt.Fprintln(w, "# TYPE walpin_runner_drains_total counter")
+	fmt.Fprintf(w, "walpin_runner_drains_total{outcome=\"started\"} %d\n", s.Started.Load())
+	fmt.Fprintf(w, "walpin_runner_drains_total{outcome=\"done\"} %d\n", s.Done.Load())
+	fmt.Fprintf(w, "walpin_runner_drains_total{outcome=\"failed\"} %d\n", s.Failed.Load())
+	s.Held.Write(w, "walpin_runner_drain_seconds", "How long a drain that was done held its tenant's new transactions.")
+	hist.Header(w, "walpin_runner_drain_phase_seconds", "Where that time went: start is the wait for transaction starts under way, transactions the wait for those in flight to end, replication the wait for the other cluster to confirm the tenant's last write.")
+	s.Start.Series(w, "walpin_runner_drain_phase_seconds", `phase="start"`)
+	s.Transactions.Series(w, "walpin_runner_drain_phase_seconds", `phase="transactions"`)
+	s.Replication.Series(w, "walpin_runner_drain_phase_seconds", `phase="replication"`)
 }
 
 type seenPin struct {
@@ -60,7 +92,7 @@ func newDrainer(cfg DrainConfig, stats *DrainStats) *drainer {
 		cfg.Max = 1
 	}
 	if stats == nil {
-		stats = &DrainStats{}
+		stats = NewDrainStats()
 	}
 	return &drainer{cfg: cfg, stats: stats, seen: map[string]seenPin{}, cooldown: map[string]time.Time{}, active: map[string]bool{}}
 }
@@ -141,8 +173,7 @@ func (d *drainer) pass(ctx context.Context, s pin.Store, pos release.Positions, 
 		d.wg.Add(1)
 		go func() {
 			defer d.wg.Done()
-			start := time.Now()
-			err := release.Drain(ctx, s, tenant, pos, d.cfg.Timeout, 20*time.Millisecond)
+			times, err := release.DrainTimed(ctx, s, tenant, pos, d.cfg.Timeout, 20*time.Millisecond)
 			d.mu.Lock()
 			delete(d.active, tenant)
 			if err != nil {
@@ -152,11 +183,19 @@ func (d *drainer) pass(ctx context.Context, s pin.Store, pos release.Positions, 
 			switch {
 			case err == nil:
 				d.stats.Done.Add(1)
-				logf("drained %s in %s: its pin is released", tenant, time.Since(start).Round(time.Millisecond))
+				d.stats.Held.Add(times.Total())
+				d.stats.Start.Add(times.Start)
+				d.stats.Transactions.Add(times.Transactions)
+				d.stats.Replication.Add(times.Replication)
+				logf("drained %s in %s: its pin is released (%s to start, %s for transactions to end, %s for replication)", tenant,
+					times.Total().Round(time.Millisecond), times.Start.Round(time.Millisecond),
+					times.Transactions.Round(time.Millisecond), times.Replication.Round(time.Millisecond))
 			case ctx.Err() != nil:
 			default:
 				d.stats.Failed.Add(1)
-				logf("drain of %s failed, trying again in %s: %v", tenant, d.cfg.After, err)
+				logf("drain of %s failed after %s (%s to start, %s for transactions to end, %s for replication), trying again in %s: %v", tenant,
+					times.Total().Round(time.Millisecond), times.Start.Round(time.Millisecond),
+					times.Transactions.Round(time.Millisecond), times.Replication.Round(time.Millisecond), d.cfg.After, err)
 			}
 		}()
 	}

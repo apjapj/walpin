@@ -478,4 +478,11 @@ func TestBeginBatchDoesNotWaitHoldingLocks(t *testing.T) {
 	if got := s.beginWaits.Load(); got != 2 {
 		t.Fatalf("beginWaits = %d, want 2", got)
 	}
+	var b strings.Builder
+	s.WriteMetrics(&b)
+	for _, want := range []string{"walpin_store_begin_lock_waits_total 2\n", "walpin_store_begin_lock_wait_seconds_count 2\n"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("metrics lack %q", want)
+		}
+	}
 }

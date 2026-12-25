@@ -346,6 +346,7 @@ TLS, so on a network you do not trust put a TLS-terminating proxy in front, or k
 | `walpin_slot_active{owner}` | The runner only: 1 if the other cluster is connected to the slot |
 | `walpin_slot_lost{owner}` | The runner only: 1 if the server removed WAL the slot needed (`max_slot_wal_keep_size`). The slot cannot be used again, and has no retained bytes |
 | `walpin_store_call_wait_seconds`, `walpin_store_call_run_seconds` | PostgreSQL store only, histograms: how long this process's calls waited for a pooled connection, and then ran. Long runs point at the store or its disk; long waits at a full pool, often a result of them. The heartbeat is not counted |
+| `walpin_store_begin_lock_waits_total`, `walpin_store_begin_lock_wait_seconds` | PostgreSQL store only (0.47.0): transaction starts in a batch whose tenant's lock was not free, because a drain or a release had it or was waiting for it, and a histogram of how long each then took. They rise while tenants drain; a start that goes to the store alone is not counted |
 | `walpin_store_call_timeouts_total` | PostgreSQL store only: calls that ran out of time |
 | `walpin_store_connections{state}` | PostgreSQL store only: connections `in_use`, and `max` |
 | `walpin_proxy_transactions_total{cluster,kind}` | The proxy: read, write, unknown (no earlier count on the connection) or assumed (the tenant wrote within `-write-window`, so the cluster was not asked); the last two are counted as writes |
@@ -364,6 +365,8 @@ TLS, so on a network you do not trust put a TLS-terminating proxy in front, or k
 | `walpin_store_oldest_snapshot_seconds`, `walpin_store_pins_dead_rows` | The proxy, PostgreSQL store: age of the oldest snapshot another session holds on the store server, and dead pin rows not yet vacuumed. A held snapshot slows the store; see [the alert](runbook-alerts.md#walpinstoresnapshotheld) |
 | `walpin_ramp_percent`, `walpin_ramp_overrides` | The proxy: current ramp, and tenants fixed by the ramp file |
 | `walpin_runner_drains_total{outcome}` | The runner: drains started, done and failed |
+| `walpin_runner_drain_seconds` | The runner, histogram (0.47.0): how long each drain that was done held its tenant's new transactions |
+| `walpin_runner_drain_phase_seconds{phase}` | The runner, histograms (0.47.0): where that time went. `start`: the wait for transaction starts under way. `transactions`: the wait for those in flight to end. `replication`: the wait for the other cluster to confirm the tenant's last write. Long `replication` means the other cluster applies changes more slowly than they are written: look at `walpin_release_wait_bytes`. The runner's log has the same three times for each drain |
 | `walpin_runner_held_seconds` | The runner: how long it has held every pin and drain back because the pin store's timeline is not recorded yet (after a store failover, it waits for replication first); 0 if not held. Alert above a few minutes |
 
 Worth alerting on: `walpin_release_wait_bytes` or `walpin_oldest_pin_write_age_seconds`

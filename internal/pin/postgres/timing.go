@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/apjapj/walpin/internal/hist"
 )
 
 // A call that takes longer than slowCall is counted, and reported in one line
@@ -44,51 +46,16 @@ func (c *slowCalls) add(now time.Time, waited, took time.Duration) string {
 	return line
 }
 
-// buckets are the upper bounds, in seconds, of the call time histograms.
-var buckets = [...]float64{0.001, 0.005, 0.025, 0.1, 0.25, 0.5, 1, 2.5, 5}
-
-type histogram struct {
-	mu     sync.Mutex
-	counts [len(buckets) + 1]uint64 // the last is for longer than every bound
-	sum    float64
-}
-
-func (h *histogram) add(d time.Duration) {
-	v := d.Seconds()
-	i := 0
-	for i < len(buckets) && v > buckets[i] {
-		i++
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.counts[i]++
-	h.sum += v
-}
-
-func (h *histogram) write(w io.Writer, name, help string) {
-	h.mu.Lock()
-	counts, sum := h.counts, h.sum
-	h.mu.Unlock()
-	fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s histogram\n", name, help, name)
-	var n uint64
-	for i, b := range buckets {
-		n += counts[i]
-		fmt.Fprintf(w, "%s_bucket{le=\"%g\"} %d\n", name, b, n)
-	}
-	n += counts[len(buckets)]
-	fmt.Fprintf(w, "%s_bucket{le=\"+Inf\"} %d\n%s_sum %g\n%s_count %d\n", name, n, name, sum, name, n)
-}
-
 type callStats struct {
-	waited, took histogram
+	waited, took hist.Histogram
 	timeouts     atomic.Uint64
 }
 
 // WriteMetrics writes this process's own calls to the store in the Prometheus
 // text format. The heartbeat, which has its own connection, is not among them.
 func (s *Store) WriteMetrics(w io.Writer) {
-	s.calls.waited.write(w, "walpin_store_call_wait_seconds", "Time a call to the pin store waited for a pooled connection.")
-	s.calls.took.write(w, "walpin_store_call_run_seconds", "Time a call to the pin store ran once it had a connection.")
+	s.calls.waited.Write(w, "walpin_store_call_wait_seconds", "Time a call to the pin store waited for a pooled connection.")
+	s.calls.took.Write(w, "walpin_store_call_run_seconds", "Time a call to the pin store ran once it had a connection.")
 	fmt.Fprintln(w, "# HELP walpin_store_call_timeouts_total Calls to the pin store that ran out of -store-timeout or their caller's time.")
 	fmt.Fprintln(w, "# TYPE walpin_store_call_timeouts_total counter")
 	fmt.Fprintf(w, "walpin_store_call_timeouts_total %d\n", s.calls.timeouts.Load())
@@ -97,6 +64,7 @@ func (s *Store) WriteMetrics(w io.Writer) {
 	fmt.Fprintln(w, "# TYPE walpin_store_connections gauge")
 	fmt.Fprintf(w, "walpin_store_connections{state=\"in_use\"} %d\nwalpin_store_connections{state=\"max\"} %d\n", st.AcquiredConns(), st.MaxConns())
 	s.writeBatchMetrics(w)
+	s.writeBeginWaitMetrics(w)
 	s.writeClockMetrics(w)
 	s.writeHealthMetrics(w)
 	s.writeRotateMetrics(w)
@@ -115,9 +83,9 @@ func (s *Store) timed(ctx context.Context, f func(context.Context, *pgxpool.Conn
 		conn.Release()
 	}
 	took := time.Since(start) - waited
-	s.calls.waited.add(waited)
+	s.calls.waited.Add(waited)
 	if conn != nil {
-		s.calls.took.add(took)
+		s.calls.took.Add(took)
 	}
 	if waited+took >= slowCall {
 		if line := s.slow.add(time.Now(), waited, took); line != "" {

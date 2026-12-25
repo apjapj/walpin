@@ -185,3 +185,9 @@ type Snapshot struct {
 type Inspector interface {
 	Snapshot(ctx context.Context) (Snapshot, error)
 }
+
+// Busy is implemented by stores that can count one tenant's transactions in
+// flight without reading everything.
+type Busy interface {
+	InFlight(ctx context.Context, tenant string) (int, error)
+}

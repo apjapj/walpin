@@ -460,6 +460,14 @@ func (s *Store) CancelDrain(ctx context.Context, tenant string, id pin.DrainID) 
 	return err
 }
 
+// InFlight implements pin.Busy.
+func (s *Store) InFlight(ctx context.Context, tenant string) (n int, err error) {
+	if err = s.db.QueryRowContext(ctx, "SELECT count(*) FROM txns WHERE tenant = ?", tenant).Scan(&n); err != nil {
+		err = fmt.Errorf("pin store: %w", err)
+	}
+	return n, err
+}
+
 // Holder implements pin.Store.
 func (s *Store) Holder() pin.HolderID { return s.holder }
 

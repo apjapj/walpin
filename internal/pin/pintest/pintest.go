@@ -123,6 +123,30 @@ func Run(t *testing.T, f Factory) {
 		h.begin(h.b, pin.Green, pin.Green)
 	})
 
+	t.Run("InFlightCounts", func(t *testing.T) {
+		h := setup(t, f, time.Second)
+		busy, ok := h.a.(pin.Busy)
+		if !ok {
+			t.Skip("the store does not count one tenant's transactions")
+		}
+		count := func(want int) {
+			t.Helper()
+			if n, err := busy.InFlight(h.ctx, "acme"); err != nil || n != want {
+				t.Fatalf("InFlight = %d, %v; want %d", n, err, want)
+			}
+		}
+		count(0)
+		first := h.begin(h.a, pin.Blue, pin.Blue)
+		second := h.begin(h.b, pin.Blue, pin.Blue)
+		count(2)
+		h.complete(h.a, first, 100)
+		count(1)
+		if err := h.b.CompleteRead(h.ctx, "acme", second); err != nil {
+			t.Fatal(err)
+		}
+		count(0)
+	})
+
 	t.Run("ReadsDoNotExtendPin", func(t *testing.T) {
 		h := setup(t, f, time.Second)
 		h.complete(h.a, h.begin(h.a, pin.Blue, pin.Blue), 100)
