@@ -171,14 +171,17 @@ yes after 5 seconds without the statement (2 of 2); after 28 seconds once and no
 per transaction. The effect begins between 128 and 256 clients: at 64 and 128 clients read detection made no
 difference on 18 or 19 (yes after 2 to 6 seconds either way, 16 runs); at 256 clients `walpin finish` said yes
 after 10 to 18 seconds with read detection and after 4 to 7 with `-no-read-detection` (4 runs each). The fix does
-not always carry 512 clients in memory: with it, 18 and 19 said yes in 13 of 14 runs; in one run on 18 it never
-did, and the clients that left anyway read 1,347 stale rows. With the clusters' data on a disk (one NVMe disk)
+not always carry 512 clients in memory: with it, `walpin finish` said yes in 26 of 30 runs on 18 and 19 (19: 11 of
+11; 18: 15 of 19). In the four runs on 18 where it never did, the clients that left anyway read 84 to 1,347 stale
+rows. With the clusters' data on a disk (one NVMe disk)
 the effect was not seen at 512 clients: yes after 6 to 8 seconds on 18 and 19 with read detection, 7 to 11
 without, 7 to 11 on 16 (10 runs). The disk slows every commit, so fewer statements reach that lock.
 
 The few failed writes of the 512-client runs had another cause: the proxies' `-max-pending-logins`. The load tool
-connects 256 clients to each proxy in the same second, and a proxy closes logins beyond that limit (100 by
-default) without a message. With the default, writes failed in 7 of 29 runs (1 to 4 in each); with a limit of
+connects 256 clients to each proxy in the same second, and a proxy of that build closed logins beyond that limit (100 by
+default) without a message; 0.46.0 refuses them with an error, logs and counts them. With that build and the default limit, 4 of 6 runs
+had refusals (14 to 52 per proxy) and none had a failed write: a refused client went on to the other proxy in
+its connection string. At a limit of 10: 2,323 refusals, 339 failed writes, each with the proxy's message. With the default, writes failed in 7 of 29 runs (1 to 4 in each); with a limit of
 1,000, none in 12 of 12; with a limit of 10, 324 writes failed in one run
 ([proxy](proxy.md#limits)).
 

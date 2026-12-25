@@ -56,7 +56,8 @@ type Options struct {
 	// refused with SQLSTATE 53300. Default 1000.
 	MaxClientConns int32
 	// MaxPendingLogins bounds connections still negotiating TLS or logging in;
-	// more are closed at once. Default 100.
+	// more are refused with an error message, logged and counted. Beyond ten
+	// times as many (at least 1000) they are closed without a word. Default 100.
 	MaxPendingLogins int
 	// MaxConns per cluster. Default 20.
 	MaxConns int32
@@ -96,6 +97,7 @@ type Proxy struct {
 	stopBeat     context.CancelFunc
 	server       *server.Server
 	sessions     *registry
+	pending      *loginGate
 	backends     []*pgbackend.Runtime
 	done         chan error
 	once         sync.Once
@@ -227,11 +229,13 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 		}
 		login = p.logins.login
 	}
+	p.pending = &loginGate{limit: o.MaxPendingLogins, sessions: p.sessions.count, logf: o.Logf}
 	srv, err := server.NewServer(ctx, server.Config{
 		ListenAddress:              o.Listen,
 		AuthenticationMessageLimit: 16 << 10,
 		StartupTimeout:             10 * time.Second,
-		MaxPendingConnections:      o.MaxPendingLogins,
+		MaxPendingConnections:      max(10*o.MaxPendingLogins, 1000), // the library's own limit closes silently: a backstop against a flood only
+		LoadShedder:                p.pending,
 		Admission:                  admission{Admission: limiter.New(limiter.Params{GlobalLimit: o.MaxClientConns, DefaultServiceMax: o.MaxClientConns}), inv: inv},
 		Authenticate:               inv.checkSettings(p.gate(login), o.AllowIgnoredSettings),
 		TLSConfig:                  o.TLS,
@@ -301,6 +305,9 @@ func (p *Proxy) WriteMetrics(w io.Writer) {
 	if p.draining.Load() {
 		draining = 1
 	}
+	fmt.Fprintln(w, "# HELP walpin_proxy_pending_refused_logins_total Logins refused because more than -max-pending-logins connections were logging in at once.")
+	fmt.Fprintln(w, "# TYPE walpin_proxy_pending_refused_logins_total counter")
+	fmt.Fprintf(w, "walpin_proxy_pending_refused_logins_total %d\n", p.pending.refused.Load())
 	fmt.Fprintln(w, "# HELP walpin_proxy_draining 1 while the proxy drains: it refuses new logins and stops when the last client has left.")
 	fmt.Fprintln(w, "# TYPE walpin_proxy_draining gauge")
 	fmt.Fprintf(w, "walpin_proxy_draining %d\n", draining)
@@ -619,6 +626,12 @@ func (r *registry) Delete(id string) {
 	defer r.mu.Unlock()
 	delete(r.sessions, id)
 	r.changed.Broadcast()
+}
+
+func (r *registry) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.sessions)
 }
 
 func (r *registry) Get(id string) (session.SessionHandle, bool) {

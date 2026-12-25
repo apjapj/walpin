@@ -351,6 +351,7 @@ TLS, so on a network you do not trust put a TLS-terminating proxy in front, or k
 | `walpin_proxy_transactions_total{cluster,kind}` | The proxy: read, write or unknown (counted as a write) |
 | `walpin_proxy_denied_logins_total` | The proxy: logins refused because the user may not use that [tenant](proxy.md#limiting-a-user-to-some-tenants) (only with `-auth-file`) |
 | `walpin_proxy_failed_logins_total` | The proxy: logins that failed the user check (unknown user, wrong password, or without an auth file a user other than the proxy's own). The log names each user once |
+| `walpin_proxy_pending_refused_logins_total` | The proxy: logins refused because more than `-max-pending-logins` connections were logging in at once. Above 0: raise the limit to the size of the largest pool that connects together |
 | `walpin_proxy_client_connections` | The proxy: clients logged in now. 0 on every proxy means no application uses walpin any more |
 | `walpin_proxy_begin_errors_total` | The proxy: transactions that could not start, after `-begin-wait`; each ended a client session |
 | `walpin_proxy_begin_waited_total` | The proxy: transactions that started after at least one retry |

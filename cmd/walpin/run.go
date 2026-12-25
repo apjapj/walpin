@@ -301,7 +301,7 @@ func proxyCmd(args []string) int {
 	lease := fs.Duration("lease-ttl", 10*time.Second, "how long a heartbeat keeps this proxy alive; after that the runner reaps it")
 	maxConns := fs.Int("max-conns", 20, "most connections the proxy keeps to each cluster, shared by all clients")
 	maxClients := fs.Int("max-client-conns", 1000, "most client connections admitted at once; more are refused (SQLSTATE 53300)")
-	maxPending := fs.Int("max-pending-logins", 100, "most connections negotiating TLS or logging in at once; more are closed")
+	maxPending := fs.Int("max-pending-logins", 100, "most connections negotiating TLS or logging in at once; more are refused with an error, logged and counted")
 	allowIgnored := fs.Bool("allow-ignored-settings", false, "let in clients that ask for connection settings the proxy cannot apply, with a warning, instead of refusing them")
 	beginWait := fs.Duration("begin-wait", 5*time.Second, "how long to retry a transaction that cannot start (pin store or cluster briefly unreachable) before the client's session ends; 0 fails at once")
 	fs.Parse(args)
