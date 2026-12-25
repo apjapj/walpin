@@ -293,6 +293,32 @@ func (q *queue[R]) add(r *R) bool {
 	return true
 }
 
+// withdraw takes r back out of the queue, if no flusher has taken it yet. A
+// caller that stopped waiting calls it, so that the call it makes next for
+// the same thing does not queue behind its own abandoned one: with a slow
+// store every timed-out call otherwise stayed queued and was written as well,
+// and the queue grew by one entry per retry.
+func (q *queue[R]) withdraw(r *R) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for i, x := range q.pending {
+		if x != r {
+			continue
+		}
+		copy(q.pending[i:], q.pending[i+1:])
+		q.pending[len(q.pending)-1] = nil
+		q.pending = q.pending[:len(q.pending)-1]
+		if q.key != nil {
+			k := q.key(r)
+			if q.waiting[k]--; q.waiting[k] <= 0 {
+				delete(q.waiting, k)
+			}
+		}
+		return true
+	}
+	return false
+}
+
 func (q *queue[R]) close() {
 	q.once.Do(func() { close(q.stop) })
 	q.wg.Wait()
@@ -436,8 +462,11 @@ func (s *Store) complete(ctx context.Context, tenant string, t pin.Token, v int6
 	case err := <-r.done:
 		return err
 	case <-ctx.Done():
-		// The batch may still record it; the caller's retry then finds the
-		// token gone, which it treats as done.
+		// Still queued: taken back, so the caller's retry is the only entry
+		// for this record. Already with a flusher: the batch may still record
+		// it; the caller's retry then finds the token gone, which it treats
+		// as done.
+		s.completes.withdraw(r)
 		return ctx.Err()
 	}
 }

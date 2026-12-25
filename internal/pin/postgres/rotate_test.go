@@ -401,3 +401,81 @@ DELETE FROM walpin_store.txns_2 WHERE id % 100 <> 0`); err != nil {
 		}
 	}
 }
+
+// A batch of Begins does not wait for one tenant's lock while it holds
+// another's: with a drain's lock held on "held", the Begins of "free" in the
+// same batch are answered at once, and those of "held" when the lock goes.
+func TestBeginBatchDoesNotWaitHoldingLocks(t *testing.T) {
+	ctx := context.Background()
+	s := mustOpen(t, newStore(t), 0, nil)
+	for _, tn := range []string{"free", "held"} {
+		_, tok, _, err := s.BeginEpoch(ctx, tn, pin.Blue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CompleteRead(ctx, tn, tok); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := pgx.Connect(ctx, s.pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(ctx)
+	tx, err := c.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, lockPinExclusive, "held"); err != nil {
+		t.Fatal(err)
+	}
+	var reqs []*beginReq
+	for _, tn := range []string{"held", "free", "held", "free"} {
+		reqs = append(reqs, &beginReq{tenant: tn, preferred: pin.Blue, now: s.now().UnixNano(), done: make(chan beginRes, 1)})
+	}
+	flushed := make(chan struct{})
+	go func(batch []*beginReq) { s.flushBegins(batch); close(flushed) }(append([]*beginReq(nil), reqs...))
+	for _, i := range []int{1, 3} {
+		select {
+		case res := <-reqs[i].done:
+			if res.err != nil || res.tok == nil {
+				t.Fatalf("Begin of free: %+v", res)
+			}
+			if err := s.CompleteRead(ctx, "free", pin.Token(*res.tok)); err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a Begin of the free tenant waited for the held one")
+		}
+	}
+	// The other tenant's lock is not held while the batch waits for "held".
+	var locks int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = `+pinLockClass+` AND objid = hashtext('free')::oid AND granted`).Scan(&locks); err != nil || locks != 0 {
+		t.Fatalf("locks on the free tenant while waiting for the held one: %d, %v", locks, err)
+	}
+	select {
+	case res := <-reqs[0].done:
+		t.Fatalf("a Begin of the held tenant was answered under the drain's lock: %+v", res)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range []int{0, 2} {
+		select {
+		case res := <-reqs[i].done:
+			if res.err != nil || res.tok == nil {
+				t.Fatalf("Begin of held: %+v", res)
+			}
+			if err := s.CompleteRead(ctx, "held", pin.Token(*res.tok)); err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a Begin of the held tenant was not answered after the lock went")
+		}
+	}
+	<-flushed
+	if got := s.beginWaits.Load(); got != 2 {
+		t.Fatalf("beginWaits = %d, want 2", got)
+	}
+}

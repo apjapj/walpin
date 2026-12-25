@@ -35,6 +35,25 @@
   seconds; no write failed and no read was stale. Reproduced outside walpin on PostgreSQL 16, 18 and 19: a
   batch of 512 took 290 to 350 ms instead of 3 ms. The statements now check tenant and holder only on the row
   found through the primary key.
+- **Fixed: a call to the PostgreSQL pin store that timed out while queued stayed in the queue.** The proxy
+  retries an end of transaction that could not be recorded, so with a slow store every retry added the same
+  record to the queue once more and the store was asked to delete it several times. A call whose caller has
+  stopped waiting is now taken back out of the queue if no statement has started on it.
+- **A batch of transaction starts no longer waits for one tenant's lock while it holds another's.** A batch
+  took the shared locks of all its tenants in one statement, one after the other. When one of them was held or
+  asked for by a drain, the batch queued there with the locks it already had, the drains of those tenants
+  queued behind the batch, and their new transactions behind those drains. A batch now takes the locks that
+  are free and starts those transactions; the transactions of a tenant whose lock is not free are started
+  afterwards, tenant by tenant, with no other tenant's lock held. With 512 clients the store's log had 96 to
+  388 lock waits over 300 ms per run before (6 runs) and none after (55 runs, PostgreSQL 16, 18 and 19).
+- **Fixed: with the write window, a tenant that only read was counted as writing when other tenants wrote.**
+  After a transaction that was assumed to be a write the proxy kept the old WAL count on the server
+  connection. The next transaction asked about on that connection, often another tenant's, then looked like a
+  measured write and opened that tenant's own window. With 24 of 32 tenants only reading and 8 writing (512
+  clients, PostgreSQL 18), one proxy counted 237 transactions as reads and 83,699 as assumed writes; with every
+  tenant only reading, 39,521 and 1,405. The count is now forgotten after an assumed write, so the next
+  transaction on that connection is `unknown` (treated as a write, opens no window) and the one after is
+  measured again: the same load then gave 25,899 reads, 132 measured writes, 6,718 unknown and 9,370 assumed.
 - **Logins beyond `-max-pending-logins` are no longer closed in silence.** The client gets an error (SQLSTATE
   53300, "too many connections are logging in to this walpin proxy at once"), over TLS as well; the proxy logs
   the refusal (the first, then at most one line every ten seconds) and counts it in the new

@@ -33,6 +33,19 @@ const (
   SELECT ` + holderLockClass + ` AS class, $2::text AS name
   UNION ALL SELECT DISTINCT ` + pinLockClass + `, t FROM unnest($1::text[]) t) k`
 
+	// tryBegin: $1 the tenants, $2 the holder. It waits for the holder's
+	// lock only, takes the shared lock of every tenant whose lock is free and
+	// leaves their names in walpin.begin for the statement that follows. A
+	// lock that an exclusive request holds or waits for is not free.
+	tryBegin = `WITH h AS MATERIALIZED (
+  SELECT pg_advisory_xact_lock_shared(` + holderLockClass + `, hashtext($2::text))
+), d AS MATERIALIZED (
+  SELECT DISTINCT t FROM unnest($1::text[]) t, h
+), g AS MATERIALIZED (
+  SELECT t, pg_try_advisory_xact_lock_shared(` + pinLockClass + `, hashtext(t)) AS got FROM d
+)
+SELECT set_config('walpin.begin', coalesce(array_agg(t) FILTER (WHERE got), '{}')::text, true) FROM g`
+
 	// tryPins returns those of the tenants $1 that no Begin is under way for,
 	// and keeps Begins for them waiting until this transaction ends.
 	tryPins = `SELECT t FROM unnest($1::text[]) t WHERE pg_try_advisory_xact_lock(` + pinLockClass + `, hashtext(t)) ORDER BY t`

@@ -709,9 +709,14 @@ func (l *pinLink) afterLeave() error {
 	case l.b.inv.wroteLately(l.b.tenant):
 		// The tenant was seen to write a moment ago: its pin is moving anyway,
 		// so the cluster is spared the question and this counts as a write.
-		// The count kept on the connection goes stale, which can only make
-		// the next transaction asked about look like a write.
+		// The count kept on the connection is now out of date, so it is
+		// forgotten: the next transaction asked about on this connection is
+		// "unknown". Kept, it made that transaction look like a measured
+		// write, and the next may be another tenant's: a tenant that only
+		// read then had its own window opened again and again by the writes
+		// of others (loadlab, walpin-finish, 25 December 2026).
 		assumed = true
+		l.keepWAL("")
 	default:
 		// A transaction wrote nothing if the count did not move.
 		after, err := l.query(context.Background(), walRecords)

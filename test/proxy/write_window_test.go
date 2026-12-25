@@ -76,3 +76,66 @@ func TestWriteWindow(t *testing.T) {
 	}
 	exec("DELETE FROM customers WHERE tenant = 'window'")
 }
+
+// A tenant that only reads is not taken for a writer because it is handed a
+// server connection on which another tenant's transaction was assumed to be a
+// write: the count kept on that connection is forgotten, not compared.
+func TestWriteWindowOfAnotherTenant(t *testing.T) {
+	e := setup(t)
+	var v int
+	if err := e.pools[pin.Blue].QueryRow(e.ctx, "SELECT current_setting('server_version_num')::int").Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	if v < 180000 {
+		t.Skip("the proxy tells reads from writes on PostgreSQL 18 and later only")
+	}
+	addr := e.startProxy(t, func(o *proxy.Options) {
+		o.WriteWindow = time.Minute
+		o.Tenants = []string{"acme", "globex"}
+		o.MaxConns = 1 // both tenants use the same server connection
+	})
+	p := e.last
+	conn := func(tenant string) func(string) {
+		c, err := pgx.Connect(e.ctx, fmt.Sprintf("postgres://postgres@%s/%s?sslmode=disable", addr, tenant))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close(e.ctx) })
+		return func(sql string) {
+			t.Helper()
+			if _, err := c.Exec(e.ctx, sql); err != nil {
+				t.Fatalf("%s: %s: %v", tenant, sql, err)
+			}
+			e.quiet(t)
+		}
+	}
+	count := func(kind string) int {
+		var m strings.Builder
+		p.WriteMetrics(&m)
+		key := fmt.Sprintf(`walpin_proxy_transactions_total{cluster="blue",kind=%q} `, kind)
+		_, rest, ok := strings.Cut(m.String(), key)
+		if !ok {
+			t.Fatalf("no %s in the metrics", key)
+		}
+		n := 0
+		fmt.Sscanf(rest, "%d", &n)
+		return n
+	}
+	acme, globex := conn("acme"), conn("globex")
+	for i := 0; i < 2; i++ { // the first answer on a connection is "unknown"
+		acme("SELECT count(*) FROM customers")
+	}
+	acme("INSERT INTO customers VALUES ('other', 'x') ON CONFLICT (tenant) DO UPDATE SET address = 'x'") // measured: acme's window opens
+	acme("UPDATE customers SET address = 'y' WHERE tenant = 'other'")                                    // assumed, and it writes
+	if n := count("assumed"); n != 1 {
+		t.Fatalf("%d transactions assumed to write after acme's second write, want 1", n)
+	}
+	writes, reads := count("write"), count("read")
+	globex("SELECT count(*) FROM customers") // on the connection acme just wrote through
+	globex("SELECT count(*) FROM customers")
+	globex("SELECT count(*) FROM customers")
+	if w, a, r := count("write")-writes, count("assumed")-1, count("read")-reads; w != 0 || a != 0 || r < 2 {
+		t.Fatalf("globex only read, after acme wrote on the same connection: %d counted as measured writes, %d as assumed, %d as reads; want 0, 0 and at least 2", w, a, r)
+	}
+	acme("DELETE FROM customers WHERE tenant = 'other'")
+}

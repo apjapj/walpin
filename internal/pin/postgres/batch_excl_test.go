@@ -89,3 +89,34 @@ func TestQueueRoom(t *testing.T) {
 		t.Fatal("directMax 0 batches everything")
 	}
 }
+
+// A call whose caller stopped waiting is taken back out of the queue, so its
+// retry is the only entry for it; one a flusher already has is not.
+func TestQueueWithdraw(t *testing.T) {
+	type req struct{ tenant string }
+	q := newQueue(0, 4, func([]*req) {}, func(*req, error) {})
+	q.key, q.busy, q.waiting = func(r *req) string { return r.tenant }, map[string]struct{}{}, map[string]int{}
+	a, b, c := &req{"a"}, &req{"a"}, &req{"b"}
+	for _, r := range []*req{a, b, c} {
+		q.add(r)
+	}
+	if !q.withdraw(b) {
+		t.Fatal("a queued call was not withdrawn")
+	}
+	if q.withdraw(b) {
+		t.Fatal("withdrawn twice")
+	}
+	if q.waiting["a"] != 1 || q.waiting["b"] != 1 {
+		t.Fatalf("waiting = %v", q.waiting)
+	}
+	got := q.take()
+	if len(got) != 2 || got[0] != a || got[1] != c {
+		t.Fatalf("batch = %v", got)
+	}
+	if q.withdraw(a) {
+		t.Fatal("a call a flusher has was withdrawn")
+	}
+	if len(q.waiting) != 0 {
+		t.Fatalf("waiting = %v", q.waiting)
+	}
+}

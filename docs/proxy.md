@@ -910,7 +910,9 @@ Early software, not yet for production use: see [limits](limits.md) and
   written, the proxy does not ask the cluster about that tenant's transactions for the window and counts them as
   writes (`kind="assumed"` in `walpin_proxy_transactions_total`): its pin moves on to the cluster's position at
   the end of each. Only measured writes open the window, so a tenant that stops writing is asked about again
-  within the window and its reads are reads again. This is what keeps the question off a busy cluster: with 512
+  within the window and its reads are reads again. After an assumed write the count kept on that server
+  connection is forgotten, so the next transaction asked about on it, whichever tenant's, is `unknown`: treated
+  as a write, but it opens no window. This is what keeps the question off a busy cluster: with 512
   clients writing without pause, 99% of transactions were not asked about, and `walpin finish` said yes after 4
   to 10 seconds on PostgreSQL 18 and 19 in 8 of 8 runs (16: 7 and 9), against 10 to 14 seconds and one run that
   never finished with `-write-window 0` (4 runs). The price: a tenant that reads within the window after a

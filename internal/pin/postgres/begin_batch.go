@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
@@ -50,10 +51,11 @@ func (s *Store) beginOnce(ctx context.Context, tenant string, preferred pin.Clus
 	case res := <-r.done:
 		return res, res.err
 	case <-ctx.Done():
-		// Nobody will complete a record made for this call. A flusher that has
-		// not started on it skips it; if the record is made anyway, whoever
+		// Nobody will complete a record made for this call. It is taken back
+		// if it is still queued, and a flusher that has it skips it; if the record is made anyway, whoever
 		// gets the reply, this call or the flusher, deletes it.
 		r.gone.Store(true)
+		s.begins.withdraw(r)
 		select {
 		case res := <-r.done:
 			s.dropUnclaimed(r.tenant, res)
@@ -98,6 +100,9 @@ func (s *Store) reply(r *beginReq, res beginRes) {
 var (
 	beginEpoch = perPart(beginEpochSQL)
 	beginBatch = perPart(beginBatchSQL)
+	// beginBatchGot is beginBatch for the tenants whose lock tryBegin got.
+	beginBatchGot = perPart(strings.Replace(beginBatchSQL, "AS t(tenant, preferred)",
+		"AS t(tenant, preferred) WHERE tenant = ANY (current_setting('walpin.begin')::text[])", 1))
 )
 
 // beginAlone is one Begin as one statement.
@@ -159,6 +164,19 @@ SELECT t.tenant, coalesce((SELECT condemned FROM c), false), p.tenant IS NOT NUL
   coalesce((SELECT array_agg(n.id) FROM n WHERE n.tenant = t.tenant), '{}'::bigint[]), ` + epochColumns + `
 FROM (SELECT DISTINCT tenant FROM r) t LEFT JOIN p ON p.tenant = t.tenant`
 
+// flushBegins writes a batch of Begins of several tenants without ever waiting
+// for one tenant's lock while it holds another's. It takes the locks that are
+// free (tryBegin) and begins those tenants' calls; the calls of a tenant whose
+// lock was not free, because a drain or a release has it or is waiting for it,
+// are then written tenant by tenant, each waiting with no other tenant's lock
+// held.
+//
+// Before, one statement asked for all the locks and waited for each in turn. A
+// batch that queued behind one tenant's drain kept the shared locks it already
+// had, the drains of those tenants waited for the batch, and every later Begin
+// of theirs queued behind those drains: chains of waits that the server broke
+// only after its deadlock timeout, if at all (loadlab, walpin-finish, 24
+// December 2026).
 func (s *Store) flushBegins(all []*beginReq) {
 	reqs := all[:0]
 	for _, r := range all {
@@ -169,13 +187,44 @@ func (s *Store) flushBegins(all []*beginReq) {
 	if len(reqs) == 0 {
 		return
 	}
-	if len(reqs) == 1 {
+	rest := s.beginMany(reqs, false)
+	if len(rest) == 0 {
+		return
+	}
+	s.beginWaits.Add(int64(len(rest)))
+	// The calls left over, tenant by tenant, in the order they came.
+	by := map[string][]*beginReq{}
+	var order []string
+	for _, r := range rest {
+		if _, ok := by[r.tenant]; !ok {
+			order = append(order, r.tenant)
+		}
+		by[r.tenant] = append(by[r.tenant], r)
+	}
+	for _, t := range order {
+		live := by[t][:0]
+		for _, r := range by[t] {
+			if !r.gone.Load() {
+				live = append(live, r)
+			}
+		}
+		if len(live) > 0 {
+			s.beginMany(live, true)
+		}
+	}
+}
+
+// beginMany writes reqs as one statement and answers them. With wait it waits
+// for the tenants' locks, and reqs should be of one tenant; without, it
+// returns the calls of the tenants whose lock was not free, unanswered.
+func (s *Store) beginMany(reqs []*beginReq, wait bool) (rest []*beginReq) {
+	if len(reqs) == 1 && wait {
 		// One call: the single statement, one round trip.
 		r := reqs[0]
 		res, err := s.beginAlone(context.Background(), r.tenant, r.preferred, r.now)
 		res.err = err
 		s.reply(r, res)
-		return
+		return nil
 	}
 	tenants := make([]string, len(reqs))
 	pref := make([]string, len(reqs))
@@ -193,9 +242,14 @@ func (s *Store) flushBegins(all []*beginReq) {
 	err := s.statement(context.Background(), func(ctx context.Context, q *pgxpool.Conn) error {
 		rows = map[string]*row{}
 		var b pgx.Batch
-		b.Queue(lockBegin, tenants, string(s.holder))
 		part = partAt(now)
-		b.Queue(beginBatch[part], tenants, pref, string(s.holder), now)
+		if wait {
+			b.Queue(lockBegin, tenants, string(s.holder))
+			b.Queue(beginBatch[part], tenants, pref, string(s.holder), now)
+		} else {
+			b.Queue(tryBegin, tenants, string(s.holder))
+			b.Queue(beginBatchGot[part], tenants, pref, string(s.holder), now)
+		}
 		br := q.SendBatch(ctx, &b)
 		defer br.Close()
 		if _, err := br.Exec(); err != nil {
@@ -224,7 +278,11 @@ func (s *Store) flushBegins(all []*beginReq) {
 		}
 		x := rows[r.tenant]
 		if x == nil {
-			s.reply(r, beginRes{err: errRetry})
+			if wait {
+				s.reply(r, beginRes{err: errRetry})
+			} else {
+				rest = append(rest, r) // its tenant's lock was not free
+			}
 			continue
 		}
 		res := x.res
@@ -235,4 +293,5 @@ func (s *Store) flushBegins(all []*beginReq) {
 		}
 		s.reply(r, res)
 	}
+	return rest
 }

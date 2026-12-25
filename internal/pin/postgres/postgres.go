@@ -116,6 +116,8 @@ type Store struct {
 	clock     clock
 	// victims counts the times the server rolled a call back to break a deadlock and it was run again.
 	victims atomic.Int64
+	// beginWaits counts the Begins of a batch that had to wait for their tenant's lock on their own.
+	beginWaits atomic.Int64
 	// rotated is when this store last looked for a table to empty, rotateOK when one
 	// last went well (both this host's clock, nanoseconds), rotateFails how often not.
 	rotated, rotateOK, rotateFails atomic.Int64
