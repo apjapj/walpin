@@ -123,17 +123,37 @@ const (
 	noneAheadOf4 = "NOT EXISTS (SELECT 1 FROM walpin_store.positions g WHERE g.tenant = pins.tenant AND g.owner = pins.owner AND g.lsn > $4)"
 )
 
+// A record is deleted by its number, through the primary key; its tenant and
+// holder are only checked on the row found. Each is written with an empty
+// string appended (tenantIs, holderIs) so that the planner cannot look the
+// record up through the index on tenant or on holder instead. It did: when a table was last
+// analysed with a few records in it (just after it came into use), every
+// index looked equally cheap, and until the next analyse each record deleted
+// cost a scan of all its tenant's entries in txns_<n>_tenant, the ended ones
+// included. A full batch then took 300 ms instead of 3, the batches of one
+// proxy ran one at a time, and its queue passed the store timeout (loadlab,
+// walpin-finish, 25 December 2026).
+const (
+	tenantIs = "tenant || '' ="
+	holderIs = "holder || '' ="
+)
+
+// deleteSQL removes one record from txns_<part>.
+func deleteSQL(part int) string {
+	return fmt.Sprintf("DELETE FROM walpin_store.txns_%d WHERE id = $1 AND %s $2 AND %s $3", part, tenantIs, holderIs)
+}
+
 // completeSQL ends a write whose record is in txns_<from>, recording its
 // position in prog_<to>. Only if the record was there; an unknown token
 // changes nothing. The holder is matched too, as in deleteTxn.
 func completeSQL(from, to int) string {
 	return fmt.Sprintf(`WITH d AS (
-  DELETE FROM walpin_store.txns_%d WHERE id = $1 AND tenant = $2 AND holder = $3 RETURNING 1
+  %s RETURNING 1
 ), u AS (
   INSERT INTO walpin_store.prog_%d (tenant, owner, lsn, at)
   SELECT p.tenant, p.owner, $4, $5 FROM d, walpin_store.pins p WHERE p.tenant = $2
 )
-SELECT EXISTS (SELECT 1 FROM d)`, from, to)
+SELECT EXISTS (SELECT 1 FROM d)`, deleteSQL(from), to)
 }
 
 // completeBatchSQL ends many transactions at once: it deletes the records, in
@@ -152,8 +172,8 @@ func completeBatchSQL(used [parts]bool, to int) string {
 		}
 		fmt.Fprintf(&b, `, d%[1]d AS (
   DELETE FROM walpin_store.txns_%[1]d x USING b
-  WHERE b.part = %[1]d AND x.id = b.id AND x.tenant = b.tenant AND x.holder = $4 RETURNING x.id, x.tenant, %[1]d AS part
-)`, n)
+  WHERE b.part = %[1]d AND x.id = b.id AND x.%[2]s b.tenant AND x.%[3]s $4 RETURNING x.id, x.tenant, %[1]d AS part
+)`, n, tenantIs, holderIs)
 		all = append(all, fmt.Sprintf("SELECT * FROM d%d", n))
 	}
 	fmt.Fprintf(&b, `, d AS (

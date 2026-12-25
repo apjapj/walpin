@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -315,5 +316,88 @@ func TestRotationWaitsForADump(t *testing.T) {
 	}
 	if s.rotateOK.Load() == 0 {
 		t.Fatal("the table was not emptied after the dump ended")
+	}
+}
+
+// The statements that end a transaction find its record through the primary
+// key whatever the table's statistics say. Analysed with a few records in it,
+// as a table is just after it comes into use, the planner used to pick the
+// index on tenant, and each record then cost a scan of all its tenant's
+// entries once the table had grown.
+func TestEndingARecordUsesThePrimaryKey(t *testing.T) {
+	dsn := newStore(t)
+	ctx := context.Background()
+	c, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(ctx)
+	if _, err := c.Exec(ctx, `
+ALTER TABLE walpin_store.txns_2 SET (autovacuum_enabled = off);
+INSERT INTO walpin_store.pins (tenant, owner) SELECT 'tenant_' || g, 'blue' FROM generate_series(0, 31) g;
+INSERT INTO walpin_store.txns_2 (tenant, holder, started)
+  SELECT 'tenant_' || g % 32, 'holder_' || g % 2, g FROM generate_series(1, 6000) g;
+DELETE FROM walpin_store.txns_2 WHERE id NOT IN (SELECT id FROM walpin_store.txns_2 ORDER BY id DESC LIMIT 5)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{"VACUUM walpin_store.txns_2", "ANALYZE walpin_store.txns_2"} {
+		if _, err := c.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The table grows and is not analysed again: 20,000 records, all but a few ended.
+	if _, err := c.Exec(ctx, `
+INSERT INTO walpin_store.txns_2 (tenant, holder, started)
+  SELECT 'tenant_' || g % 32, 'holder_' || g % 2, g FROM generate_series(1, 20000) g;
+DELETE FROM walpin_store.txns_2 WHERE id % 100 <> 0`); err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	var tenants []string
+	if err := c.QueryRow(ctx, `SELECT array_agg(id), array_agg(tenant) FROM (
+  SELECT id, tenant FROM walpin_store.txns_2 WHERE holder = 'holder_0' ORDER BY id DESC LIMIT 64) s`).Scan(&ids, &tenants); err != nil {
+		t.Fatal(err)
+	}
+	lsns, writes, partOf := make([]int64, len(ids)), make([]bool, len(ids)), make([]int32, len(ids))
+	for i := range ids {
+		lsns[i], writes[i], partOf[i] = 1000, true, 2
+	}
+	for name, st := range map[string]struct {
+		sql  string
+		args []any
+	}{
+		"delete":   {deleteSQL(2), []any{ids[0], tenants[0], "holder_0"}},
+		"complete": {completeSQL(2, 0), []any{ids[0], tenants[0], "holder_0", int64(1000), int64(1)}},
+		"batch":    {completeBatchSQL([parts]bool{2: true}, 0), []any{ids, tenants, lsns, "holder_0", int64(1), writes, partOf}},
+	} {
+		// The simple protocol puts the values into the statement, as a custom plan does.
+		for _, mode := range []pgx.QueryExecMode{pgx.QueryExecModeSimpleProtocol, pgx.QueryExecModeDescribeExec} {
+			tx, err := c.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows, err := tx.Query(ctx, "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) "+st.sql, append([]any{mode}, st.args...)...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var plan strings.Builder
+			for rows.Next() {
+				var line string
+				if err := rows.Scan(&line); err != nil {
+					t.Fatal(err)
+				}
+				plan.WriteString(line + "\n")
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			p := plan.String()
+			if !strings.Contains(p, "txns_2_pkey") || strings.Contains(p, "txns_2_tenant") || strings.Contains(p, "txns_2_holder") || strings.Contains(p, "Seq Scan on txns_2") {
+				t.Errorf("%s (mode %v) does not find its record through the primary key alone:\n%s", name, mode, p)
+			}
+		}
 	}
 }

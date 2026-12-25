@@ -25,6 +25,16 @@
   tenant therefore moves its pin on; tenants that only read are unaffected. With 512 clients `walpin finish` said
   yes after 4 to 10 seconds on PostgreSQL 18 and 19 in 8 of 8 runs; with `-write-window 0`, the behaviour before,
   after 10 to 14 seconds in 3 runs on 18 and never in a fourth.
+- **Fixed: a proxy's ends of transactions could queue up in the PostgreSQL pin store for tens of seconds.** The
+  statements that delete a transaction's in-flight record named its number, its tenant and its holder. When
+  PostgreSQL had last analysed the table with only a few records in it (just after the table came into use),
+  its planner could look the record up through the index on tenant instead of the primary key, and each record
+  then cost a scan of all that tenant's index entries in the table, the ended ones included, until the next
+  analyse. In one of 4 control runs with 512 clients one proxy's batches took up to 959 ms instead of about
+  0.3 ms, ran one after another, and 43,386 ends of transactions passed the 5-second store timeout within 20
+  seconds; no write failed and no read was stale. Reproduced outside walpin on PostgreSQL 16, 18 and 19: a
+  batch of 512 took 290 to 350 ms instead of 3 ms. The statements now check tenant and holder only on the row
+  found through the primary key.
 - **Logins beyond `-max-pending-logins` are no longer closed in silence.** The client gets an error (SQLSTATE
   53300, "too many connections are logging in to this walpin proxy at once"), over TLS as well; the proxy logs
   the refusal (the first, then at most one line every ten seconds) and counts it in the new

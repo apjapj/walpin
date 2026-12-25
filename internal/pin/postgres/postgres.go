@@ -411,7 +411,7 @@ func deleteTxn(ctx context.Context, q *pgxpool.Conn, holder pin.HolderID, tenant
 	if !ok {
 		return pin.ErrUnknownToken
 	}
-	tag, err := q.Exec(ctx, fmt.Sprintf("DELETE FROM walpin_store.txns_%d WHERE id = $1 AND tenant = $2 AND holder = $3", part), id, tenant, string(holder))
+	tag, err := q.Exec(ctx, deleteSQL(part), id, tenant, string(holder))
 	if err != nil {
 		return err
 	}
