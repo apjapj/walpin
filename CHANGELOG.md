@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.46.0 - 2026-12-24
+## 0.46.0 - 2026-12-25
 ### Added
 - **Fixed: the proxy's WAL-count statement.** To tell reads from writes the proxy asked the cluster for the
   connection's WAL count before and after every transaction. On PostgreSQL 16 and 17 the function does not exist,
