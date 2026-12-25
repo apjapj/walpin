@@ -122,6 +122,9 @@ second, three runs each on one host (loadlab `walpin-stall`, 22 December 2026):
 | p99, synchronous standby | 12.9 to 40.5 ms | 8.2 to 8.3 ms |
 | p99, a snapshot held on the store server | 116 to 159 s, falling behind | 6.6 to 6.8 ms (6.7 to 6.9 on PostgreSQL 16 and 19) |
 
+0.46.0 on the same gate, 25 December 2026, 12 runs: p99 6.6 to 6.7 ms on PostgreSQL 18, and 6.6 to 6.7 ms with a
+snapshot held on the store server on PostgreSQL 16, 18 and 19. No run fell behind and no transaction failed.
+
 ![p99 of each run by version](img/latency-by-version.svg)
 
 One run of each version with the transaction left open, second by second (the recorded counts, not a simulation):
