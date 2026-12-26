@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.47.0 - 2026-12-25
+## 0.47.0 - 2026-12-26
 ### Added
 - **Where a drain's time goes.** The runner now times the three parts of every drain: `start` (the wait for
   transaction starts under way), `transactions` (the wait for those in flight to end) and `replication` (the wait
