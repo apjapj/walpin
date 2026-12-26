@@ -7,6 +7,15 @@
   for the other cluster to confirm the tenant's last write). The log line of each drain has the three times, and
   `/metrics` has `walpin_runner_drain_seconds` and `walpin_runner_drain_phase_seconds{phase}` as histograms. A
   drain holds its tenant's new transactions for all of that time, so these say how long clients waited and why.
+- **The runner drains up to 16 tenants at once by default** (`-drain-max`, before 1). A drain holds its tenant's
+  new transactions until the other cluster has confirmed the tenant's last write, and that cluster applies one
+  stream of changes. Drained a few at a time, the tenants still waiting keep writing and keep it behind; held
+  together they write nothing and it catches up sooner. With 32 busy tenants and 512 clients on PostgreSQL 18
+  `walpin finish` said yes after 55 and 62 seconds with one drain at a time and a tenant was held up to 6.9
+  seconds; with four, after 9 to 18 seconds and up to 7.5 (10 runs); with 16, after 4 to 8 seconds and up to 1.3
+  (5 runs). PostgreSQL 16 and 19 with 16 at once: 3 to 8 seconds, no tenant held longer than 0.4 (6 runs). The
+  pin store's processor use and the number of writes done were the same as with four. Set `-drain-max 1` for
+  the old behaviour.
 - **Transaction starts that waited for a tenant's lock**, PostgreSQL store:
   `walpin_store_begin_lock_waits_total` counts the starts in a batch whose tenant's lock was not free because a
   drain or a release had it, and `walpin_store_begin_lock_wait_seconds` is how long each then took.

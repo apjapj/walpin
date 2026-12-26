@@ -25,7 +25,7 @@ WALPIN_GREEN='host=green user=walpin dbname=app' \
 | `-once` | off | One pass, then exit; status 1 if it failed |
 | `-drain-after` | 0 (off) | Drain a tenant whose pin has stayed this long though the ramp wants it elsewhere |
 | `-drain-timeout` | 10s | Longest a drain may hold a tenant's new transactions |
-| `-drain-max` | 1 | Tenants that may drain at once |
+| `-drain-max` | 16 | Tenants that may drain at once (1 before 0.47.0) |
 | `-percent`, `-percent-file`, `-migration-id` | 0, none, `default` | The proxies' ramp, so that only tenants that want to move are drained. The file is reread every second, overrides included. Required with `-drain-after` |
 | `-ramp-store` | off | Follow the ramp kept in the PostgreSQL pin store instead of `-percent` or `-percent-file` ([proxy](proxy.md#one-ramp-for-every-proxy--ramp-store)) |
 | `-pause-after-errors`, `-pause-lag-bytes`, `-pause-lag-for` | 0, 0, 30s | Pause the ramp in the store when that many passes in a row failed, or replication stays that far behind for that long; 0 never. Need `-ramp-store` |
@@ -62,6 +62,12 @@ then the pin is released and the held transactions go to the new cluster.
   absorb. After a drain that failed (replication stalled, or a transaction that
   never completes) the tenant is left alone for another `-drain-after`.
 - `-drain-max` limits how many tenants are held at once.
+- A drain holds its tenant's new transactions until the other cluster has confirmed the tenant's last write. The
+  other cluster applies one stream of changes, so the tenant waits for everything written before, by any tenant.
+  When the other cluster is behind, draining few tenants at a time is the slow way: the tenants not yet drained
+  keep writing and keep it behind. Tenants held together write nothing, and it catches up sooner. That is why the
+  default is 16 since 0.47.0. The log line of each drain and `walpin_runner_drain_phase_seconds` say how long it
+  waited for replication.
 - The wait is measured from when this runner first saw the pin, so a restart
   starts it again.
 - Test: with six tenants writing every few milliseconds, none moved in 20 seconds

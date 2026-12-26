@@ -47,7 +47,7 @@ func run(args []string) int {
 	metricsToken := fs.String("metrics-token-file", "", "file holding a token that a reader of /metrics must send (Authorization: Bearer TOKEN); /healthz and /readyz stay open")
 	drainAfter := fs.Duration("drain-after", 0, "drain a tenant whose pin has stayed this long though the ramp wants it elsewhere; 0 turns draining off")
 	drainTimeout := fs.Duration("drain-timeout", 10*time.Second, "longest a drain may hold a tenant's new transactions")
-	drainMax := fs.Int("drain-max", 1, "tenants that may drain at once")
+	drainMax := fs.Int("drain-max", 16, "tenants that may drain at once; drained together they stop writing and the other cluster catches up sooner")
 	percent := fs.Int("percent", 0, "the proxies' ramp, for draining; use -percent-file if it changes")
 	percentFile := fs.String("percent-file", "", "the proxies' ramp file, reread every second; draining only")
 	migration := fs.String("migration-id", "default", "the proxies' -migration-id; draining only")
