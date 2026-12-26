@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -84,8 +85,10 @@ func TestStatusAndMetrics(t *testing.T) {
 		}
 	}
 	// The first transaction on a server connection has no earlier WAL count to
-	// compare with: it is "unknown", which is treated as a write.
-	if !strings.Contains(m, `kind="write"} 1`) && !strings.Contains(m, `kind="write"} 2`) && !strings.Contains(m, `kind="unknown"} 1`) {
+	// compare with: it is "unknown", which is treated as a write. The four
+	// transactions here may use one server connection or more, so the write
+	// is counted as a write or among one or more unknown.
+	if !regexp.MustCompile(`kind="(write|unknown)"} [1-9]`).MatchString(m) {
 		t.Errorf("no write counted:\n%s", m)
 	}
 	if strings.Contains(m, "acme") {
