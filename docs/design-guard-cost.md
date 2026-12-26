@@ -73,9 +73,15 @@ What this says:
 None of this was measured in walpin itself: how much of a transaction's time through the proxy the guard is,
 next to the pin store and the proxy's other statements, is not known.
 
-Not measured: why that call is so slow with many connections. PostgreSQL's function copies the status of every
-backend to answer for one, and the wait events point at the process array lock and the lock manager, but the
-function's source was not read for this proposal.
+Why that call is slow with many connections, from PostgreSQL's source (read after the proposal, branches
+`REL_16_STABLE`, `REL_18_STABLE` and `master`): `pg_stat_get_activity(pid)` calls
+`pgstat_read_current_status()`, which copies the status of every live backend on each call (the copy is dropped
+at the end of the transaction) and takes a lock once for each live backend to read its transaction ids:
+`SInvalWriteLock`, shared, in 16 (`BackendIdGetTransactionIds`), and `ProcArrayLock`, shared, in 18 and
+`master` (`ProcNumberGetTransactionIds`). Every commit takes `ProcArrayLock` exclusively
+(`ProcArrayEndTransaction`), so on 18 and 19 the read delays commits, the apply worker's among them. The code
+on this path is the same in 18 and `master`, so it does not say why PostgreSQL 18 was slower to catch up than
+19 in walpin's tests: that is not found. Not checked: how waiters for the lock queue, and the size of the copy.
 
 ## Options
 

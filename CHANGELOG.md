@@ -25,13 +25,24 @@
   function, `walpin.reenter`: the same lock and the same refusal of a fenced proxy, without the look-up. The
   proxy calls `walpin.enter` the first time it uses a server connection and `walpin.reenter` after that, and
   remembers in its own memory which connections are recorded. Through two proxies with 512 clients and 32
-  tenants (three runs a version, against two or three before): 8 to 13 % more writes were done in the same
-  time; on PostgreSQL 18 the other cluster was 0.15 to 0.26 MB behind while both took writes (before 0.85 to
-  1.5 MB) and `walpin finish` said yes after 5 to 7 seconds (before 10 to 16); on 16 and 19 the finish times
-  did not change (8 to 11 and 5 to 6 seconds). **Run `deploy/sql/guard.sql` again on both clusters, then
+  tenants, the 0.47.0 defaults, five runs a version with the old guard and five with the new one, taken in
+  turns: 1.70 to 1.75 million writes were done in the same time, against 1.51 to 1.63 million (PostgreSQL 16:
+  1.59 to 1.63 before; 18: 1.53 to 1.55; 19: 1.51 to 1.56). On PostgreSQL 18 a drain after the second
+  or a later ramp change held its tenant for up to 0.38 seconds, against up to 1.08. `walpin finish` said yes after the same
+  times with both: 5 to 9 seconds on 16, 5 to 8 on 18, 2 to 3 on 19. With `-drain-max 4` and PostgreSQL 18 it
+  said yes after 5 to 7 seconds with the new guard and 10 to 16 with the old one (three runs each). In
+  PostgreSQL's source the read copies the status of every live backend and takes a lock once for each of them:
+  `SInvalWriteLock` in 16, `ProcArrayLock`, which every commit also needs, in 18 and 19. **Run `deploy/sql/guard.sql` again on both clusters, then
   restart the proxies**; no new grants. A proxy that finds an older guard says so in its log and calls
   `walpin.enter` every time, as before, and `walpin check` warns about it. Older proxies work with the new
   guard. After `deploy/sql/cleanup.sql`, which removes the records, restart the proxies.
+- **`-min-conns` on the proxy: connections opened at start.** The proxy opened a connection to a cluster when a
+  transaction first needed one, so the first time the ramp sent tenants to the other cluster their transactions
+  waited while some hundreds of connections were opened, and the drains of that moment held their tenants
+  longer. `-min-conns N` opens N connections to each cluster at start, in the background, and keeps them open.
+  With 512 clients on two proxies and `-min-conns 200`, the longest hold of a drain after the first ramp change
+  was 0.28 to 0.56 seconds, against 0.37 to 1.08 without it (15 runs each, PostgreSQL 16, 18 and 19); after
+  later ramp changes it was the same with both, 0.26 to 0.61 and 0.27 to 0.41. The default is 0, as before.
 - **Transaction starts that waited for a tenant's lock**, PostgreSQL store:
   `walpin_store_begin_lock_waits_total` counts the starts in a batch whose tenant's lock was not free because a
   drain or a release had it, and `walpin_store_begin_lock_wait_seconds` is how long each then took.

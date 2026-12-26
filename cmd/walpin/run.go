@@ -297,6 +297,7 @@ func proxyCmd(args []string) int {
 	shutdownTimeout := fs.Duration("shutdown-timeout", 30*time.Second, "on SIGTERM, how long transactions in flight may finish before the proxy exits anyway")
 	lease := fs.Duration("lease-ttl", 10*time.Second, "how long a heartbeat keeps this proxy alive; after that the runner reaps it")
 	maxConns := fs.Int("max-conns", 20, "most connections the proxy keeps to each cluster, shared by all clients")
+	minConns := fs.Int("min-conns", 0, "connections to each cluster the proxy opens at start and keeps open, so that the first transactions sent to a cluster do not wait for connections to be opened; at most -max-conns")
 	maxClients := fs.Int("max-client-conns", 1000, "most client connections admitted at once; more are refused (SQLSTATE 53300)")
 	maxPending := fs.Int("max-pending-logins", 0, "most connections negotiating TLS or logging in at once; a login that finds more is refused with an error, logged and counted (0: the same as -max-client-conns)")
 	allowIgnored := fs.Bool("allow-ignored-settings", false, "let in clients that ask for connection settings the proxy cannot apply, with a warning, instead of refusing them")
@@ -314,6 +315,10 @@ func proxyCmd(args []string) int {
 	}
 	if *maxConns < 1 || *maxConns > 10000 {
 		fmt.Fprintln(os.Stderr, "walpin proxy: -max-conns must be 1 to 10000")
+		return 2
+	}
+	if *minConns < 0 || *minConns > *maxConns {
+		fmt.Fprintln(os.Stderr, "walpin proxy: -min-conns must be 0 to -max-conns")
 		return 2
 	}
 	if *maxClients < 1 || *maxClients > 1000000 || *maxPending < 0 || *maxPending > 100000 {
@@ -414,6 +419,7 @@ func proxyCmd(args []string) int {
 		AllowIgnoredSettings: *allowIgnored,
 		BeginWait:            *beginWait,
 		MaxConns:             int32(*maxConns),
+		MinConns:             int32(*minConns),
 		MaxClientConns:       int32(*maxClients),
 		MaxPendingLogins:     *maxPending,
 	})

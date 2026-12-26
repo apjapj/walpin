@@ -62,6 +62,9 @@ type Options struct {
 	MaxPendingLogins int
 	// MaxConns per cluster. Default 20.
 	MaxConns int32
+	// MinConns per cluster: opened in the background at start and kept open.
+	// Default 0: a connection is opened when a transaction first needs one.
+	MinConns int32
 	// AllowIgnoredSettings lets in a client whose login settings will not take
 	// effect, with a warning, instead of refusing it.
 	AllowIgnoredSettings bool
@@ -157,6 +160,7 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 			return fail(fmt.Errorf("%s: invalid connection string", c.name))
 		}
 		cfg.MaxConns = o.MaxConns
+		cfg.MinConns = min(o.MinConns, o.MaxConns)
 		pg, err := pgxpool.NewWithConfig(ctx, cfg)
 		if err != nil {
 			return fail(fmt.Errorf("%s: could not create pool", c.name))
