@@ -21,6 +21,7 @@ import (
 	"github.com/DataDog/pg-proxy/pkg/server"
 	"github.com/DataDog/pg-proxy/pkg/session"
 	"github.com/DataDog/pg-proxy/pkg/topology"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -167,8 +168,10 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 		}
 		if _, ok := o.Store.(pin.Epochal); ok {
 			var have bool
+			// The simple protocol, here and below: the extended one would leave
+			// a prepared statement on a connection that clients are given later.
 			err := pg.QueryRow(ctx, "SELECT to_regprocedure('walpin.enter(text,text,integer)') IS NOT NULL"+
-				" AND coalesce(has_table_privilege(to_regclass('walpin.store'), 'SELECT'), false)").Scan(&have)
+				" AND coalesce(has_table_privilege(to_regclass('walpin.store'), 'SELECT'), false)", pgx.QueryExecModeSimpleProtocol).Scan(&have)
 			if err == nil && !have {
 				err = errors.New("run deploy/sql/guard.sql and its grants again: this version needs a newer one")
 			}
@@ -181,7 +184,7 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 		// for every transaction, as before 0.47.0.
 		var again bool
 		if err := pg.QueryRow(ctx, "SELECT to_regprocedure('walpin.reenter(text)') IS NOT NULL"+
-			" AND to_regprocedure('walpin.reenter(text,text,integer)') IS NOT NULL").Scan(&again); err != nil {
+			" AND to_regprocedure('walpin.reenter(text,text,integer)') IS NOT NULL", pgx.QueryExecModeSimpleProtocol).Scan(&again); err != nil {
 			again = false
 		}
 		reenter[c.name] = again

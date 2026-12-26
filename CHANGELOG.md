@@ -46,6 +46,10 @@
 - **Transaction starts that waited for a tenant's lock**, PostgreSQL store:
   `walpin_store_begin_lock_waits_total` counts the starts in a batch whose tenant's lock was not free because a
   drain or a release had it, and `walpin_store_begin_lock_wait_seconds` is how long each then took.
+### Fixed
+- **The proxy's checks of the guard at start leave no prepared statement behind.** They ran on a server
+  connection that clients are given later, and left the text of the check there, where any client could read
+  it in `pg_prepared_statements`. With a PostgreSQL store 0.46.0 did the same. The text held nothing secret.
 
 ## 0.46.0 - 2026-12-25
 ### Added

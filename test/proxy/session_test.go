@@ -79,8 +79,22 @@ func TestSessionState(t *testing.T) {
 	// and any client can read their text there.
 	var texts string
 	const prepared = "SELECT coalesce(string_agg(statement, ' / '), '') FROM pg_prepared_statements"
-	if err := b.QueryRow(e.ctx, prepared).Scan(&texts); err != nil || !strings.Contains(texts, "'again'") {
-		t.Fatalf("another client's statement text: %q %v, documented as readable", texts, err)
+	// The proxy may have more than one server connection by now. Each client
+	// here keeps the one it is given, in an open transaction, so the next is
+	// given another, until one is given the connection p used.
+	time.Sleep(100 * time.Millisecond) // p's connection is returned in the background
+	for try := 0; ; try++ {
+		c := connect()
+		do(c, "BEGIN")
+		err := c.QueryRow(e.ctx, prepared).Scan(&texts)
+		if err == nil && strings.Contains(texts, "'again'") {
+			do(c, "ROLLBACK")
+			break
+		}
+		if err != nil || try == 8 {
+			t.Fatalf("another client's statement text: %q %v, documented as readable", texts, err)
+		}
+		defer c.Exec(e.ctx, "ROLLBACK")
 	}
 
 	// LISTEN is dropped with the transaction, so nothing arrives.
