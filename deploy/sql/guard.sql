@@ -77,12 +77,17 @@ $$;
 -- enter also records this backend, once, before any client SQL can run on it. A
 -- client can release the lock; it cannot remove that record.
 --
--- enter fails, holding nothing, if the holder is fenced or not registered.
-CREATE OR REPLACE FUNCTION walpin.enter(holder text) RETURNS void
+-- reenter is enter for a backend that enter has already recorded for this
+-- holder: the same lock and the same refusal, without looking the record up.
+-- Reading a backend's start time costs more than the rest of the guard when
+-- there are many connections, so the proxy calls enter for the first checkout
+-- of a server connection and reenter for the later ones. Only a caller that
+-- knows enter succeeded on this very connection may call it. (Since 0.47.0.)
+--
+-- Both fail, holding nothing, if the holder is fenced or not registered.
+CREATE OR REPLACE FUNCTION walpin.reenter(holder text) RETURNS void
 LANGUAGE plpgsql AS $$
 #variable_conflict use_column
-DECLARE
-    born timestamptz;
 BEGIN
     PERFORM pg_advisory_lock_shared(2002873456, hashtext(holder));
     PERFORM 1 FROM walpin.holders h WHERE h.id = holder AND NOT h.fenced;
@@ -91,6 +96,16 @@ BEGIN
         RAISE EXCEPTION 'walpin: holder % is fenced or not registered', holder
             USING ERRCODE = 'object_not_in_prerequisite_state';
     END IF;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION walpin.enter(holder text) RETURNS void
+LANGUAGE plpgsql AS $$
+#variable_conflict use_column
+DECLARE
+    born timestamptz;
+BEGIN
+    PERFORM walpin.reenter(holder);
     SELECT s.backend_start INTO born FROM pg_stat_get_activity(pg_backend_pid()) s;
     IF NOT EXISTS (SELECT 1 FROM walpin.backends b
                    WHERE b.holder = enter.holder AND b.pid = pg_backend_pid() AND b.started = born) THEN
@@ -127,6 +142,32 @@ DECLARE
     why  text;
 BEGIN
     PERFORM walpin.enter(holder);
+    PERFORM pg_advisory_lock_shared(2002873457, timeline);
+    SELECT * INTO seen FROM walpin.store;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+    IF seen.system <> system OR timeline < seen.claimed THEN
+        why := 'walpin: pin store is older than one already seen';
+    ELSIF timeline > seen.settled THEN
+        why := 'walpin: pin store failover is not recorded yet; is the runner running?';
+    ELSE
+        RETURN;
+    END IF;
+    PERFORM walpin.leave(holder, timeline);
+    RAISE EXCEPTION '%', why USING ERRCODE = 'object_not_in_prerequisite_state';
+END
+$$;
+
+-- The same for a backend already recorded; see walpin.reenter(holder).
+CREATE OR REPLACE FUNCTION walpin.reenter(holder text, system text, timeline integer) RETURNS void
+LANGUAGE plpgsql AS $$
+#variable_conflict use_variable
+DECLARE
+    seen walpin.store%ROWTYPE;
+    why  text;
+BEGIN
+    PERFORM walpin.reenter(holder);
     PERFORM pg_advisory_lock_shared(2002873457, timeline);
     SELECT * INTO seen FROM walpin.store;
     IF NOT FOUND THEN

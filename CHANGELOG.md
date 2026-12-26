@@ -16,6 +16,22 @@
   (5 runs). PostgreSQL 16 and 19 with 16 at once: 3 to 8 seconds, no tenant held longer than 0.4 (6 runs). The
   pin store's processor use and the number of writes done were the same as with four. Set `-drain-max 1` for
   the old behaviour.
+- **The guard looks up a backend's record once for a server connection, not for every transaction.**
+  `walpin.enter` records the backend on the cluster so that the runner can wait for it if the proxy dies, and
+  it read the backend's start time on every transaction to find that record. With many connections that one
+  read cost more than the rest of the guard: with `pgbench`, 256 clients and no walpin process, a transaction of
+  enter, one `INSERT` and leave ran at 15,500 to 17,400 a second with it and 65,000 to 73,000 with the start time
+  read once (PostgreSQL 16, 18 and 19; see [the proposal](docs/design-guard-cost.md)). The guard has a new
+  function, `walpin.reenter`: the same lock and the same refusal of a fenced proxy, without the look-up. The
+  proxy calls `walpin.enter` the first time it uses a server connection and `walpin.reenter` after that, and
+  remembers in its own memory which connections are recorded. Through two proxies with 512 clients and 32
+  tenants (three runs a version, against two or three before): 8 to 13 % more writes were done in the same
+  time; on PostgreSQL 18 the other cluster was 0.15 to 0.26 MB behind while both took writes (before 0.85 to
+  1.5 MB) and `walpin finish` said yes after 5 to 7 seconds (before 10 to 16); on 16 and 19 the finish times
+  did not change (8 to 11 and 5 to 6 seconds). **Run `deploy/sql/guard.sql` again on both clusters, then
+  restart the proxies**; no new grants. A proxy that finds an older guard says so in its log and calls
+  `walpin.enter` every time, as before, and `walpin check` warns about it. Older proxies work with the new
+  guard. After `deploy/sql/cleanup.sql`, which removes the records, restart the proxies.
 - **Transaction starts that waited for a tenant's lock**, PostgreSQL store:
   `walpin_store_begin_lock_waits_total` counts the starts in a batch whose tenant's lock was not free because a
   drain or a release had it, and `walpin_store_begin_lock_wait_seconds` is how long each then took.

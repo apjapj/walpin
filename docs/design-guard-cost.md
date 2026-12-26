@@ -1,6 +1,7 @@
 # Proposal: what the guard costs for each transaction
 
-Status: **proposal, nothing built.** Measured on 26 December 2026 with walpin 0.47.0. Awaiting a decision.
+Status: **option A is built in 0.47.0** (`walpin.reenter`; see [proxy.md](proxy.md), "Dying safely"). A proxy
+falls back to `walpin.enter` where the guard is older. The rest of this page is the record of how it was decided.
 
 ## The question
 

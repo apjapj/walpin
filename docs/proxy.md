@@ -181,6 +181,17 @@ every third of `-lease-ttl` (default 10s). While it has a connection checked out
 it holds `walpin.enter` on that cluster, which covers autocommit statements
 too, and it calls `walpin.leave` when the connection goes back.
 
+`walpin.enter` also records the backend on the cluster, for the runner to wait
+for if the proxy dies. Looking that record up costs more than the rest of the
+guard when a cluster has many connections, so since 0.47.0 the proxy calls
+`walpin.enter` the first time it uses a server connection and `walpin.reenter`
+after that: the same lock and the same refusal, without the look-up. The proxy
+remembers in its own memory which connections are recorded; a client cannot
+change that. A cluster whose guard is older has no `walpin.reenter`: the proxy
+says so in its log at start and calls `walpin.enter` every time, as before.
+After running `deploy/sql/cleanup.sql`, which removes the records, restart the
+proxies.
+
 If the proxy dies, its lease runs out and the [runner](runner.md) condemns it,
 fences it on both clusters, and clears its records. The fence waits for every
 connection that still holds the guard, so a transaction that is running or

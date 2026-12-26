@@ -40,7 +40,7 @@ type Querier interface {
 type Slots map[pin.Cluster]string
 
 // guardFunctions are what deploy/sql/guard.sql installs.
-var guardFunctions = []string{"await_idle", "enter", "fence", "guard", "leave", "register"}
+var guardFunctions = []string{"await_idle", "enter", "fence", "guard", "leave", "reenter", "register"}
 
 // Cluster runs every check against one cluster. It does not stop at the first
 // problem.
@@ -108,7 +108,10 @@ func Cluster(ctx context.Context, cl pin.Cluster, q Querier, slot string) []Resu
 				missing = append(missing, f)
 			}
 		}
-		if len(missing) > 0 {
+		if len(missing) == 1 && missing[0] == "reenter" {
+			// The proxy works without it, calling walpin.enter every time.
+			add(Warn, "the guard is older than 0.47.0 (no walpin.reenter): every transaction looks up its backend's record, which is slow with many connections; run deploy/sql/guard.sql again")
+		} else if len(missing) > 0 {
 			add(Fail, "the guard is not installed (missing walpin.%s): run deploy/sql/guard.sql", strings.Join(missing, ", walpin."))
 		} else {
 			add(OK, "guard installed")

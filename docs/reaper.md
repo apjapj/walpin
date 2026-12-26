@@ -11,7 +11,7 @@ still be running or committing, or the proxy may only be slow.
 | Start | Proxy | `walpin.register(holder)` on both clusters, then `Heartbeat` |
 | While running | Proxy | `Heartbeat` well within the lease; stop on `ErrFenced` |
 | Every transaction | Proxy | Call `walpin.guard(holder)` inside it, first |
-| Every checkout (the walpin proxy) | Proxy | `walpin.enter(holder)` when it takes a connection, `walpin.leave(holder)` when it returns it |
+| Every checkout (the walpin proxy) | Proxy | `walpin.enter(holder)` when it takes a connection (`walpin.reenter(holder)` once the connection's backend is recorded), `walpin.leave(holder)` when it returns it |
 | Lease expired | Reaper | `Condemn`: the pin store refuses the holder from now on |
 | | Reaper | `walpin.fence(holder)` on both clusters, in its own transaction |
 | | Reaper | `walpin.await_idle(holder)`, which waits for connections still held through `enter` |
@@ -40,7 +40,10 @@ COMMIT;
 ## Why it waits for backends
 The proxy's clients run SQL on the same connection as the guard, so a client can
 release the lock `enter` took. `enter` therefore also records the backend, once
-per connection, before any client SQL runs. A dead proxy's backend exits when it
+per connection, before any client SQL runs. `reenter` takes the same lock
+without looking the record up, for a connection on which `enter` has already
+succeeded; nothing but the runner removes a record, and only after the backend
+has exited. A dead proxy's backend exits when it
 has run what it was already sent, including statements queued in a pipeline.
 
 ## Roles
@@ -58,6 +61,12 @@ everything else as before.
 
 **Upgrading to 0.22:** run `GRANT DELETE ON walpin.backends TO walpin_runner;` on
 both clusters, or `roles.sql` again.
+
+## Upgrading to 0.47
+Run `guard.sql` again on both clusters, then restart the proxies; no new grants.
+A 0.47 proxy works with the older guard, at the older cost, and says so in its
+log; older proxies work with the new guard. `walpin check` warns about a guard
+without `walpin.reenter`.
 
 ## Upgrading to 0.26
 Run `guard.sql` and the grants again on both clusters; see

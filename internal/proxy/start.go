@@ -147,6 +147,7 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 	var user string
 	var statuses map[string]string
 	rt := map[pin.Cluster]*pgbackend.Runtime{}
+	reenter := map[pin.Cluster]bool{}
 	for _, c := range []struct {
 		name pin.Cluster
 		dsn  string
@@ -172,6 +173,17 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 				return fail(fmt.Errorf("%s: %w", c.name, err))
 			}
 		}
+		// An older guard has no walpin.reenter: the proxy then calls walpin.enter
+		// for every transaction, as before 0.47.0.
+		var again bool
+		if err := pg.QueryRow(ctx, "SELECT to_regprocedure('walpin.reenter(text)') IS NOT NULL"+
+			" AND to_regprocedure('walpin.reenter(text,text,integer)') IS NOT NULL").Scan(&again); err != nil {
+			again = false
+		}
+		reenter[c.name] = again
+		if !again && o.Logf != nil {
+			o.Logf("walpin proxy: the guard on %s has no walpin.reenter, so every transaction looks up its backend's record, which is slow with many connections: run deploy/sql/guard.sql there and restart this proxy", c.name)
+		}
 		opened := pool.NewPGXPool(pg, pool.PGXHooks{})
 		st, err := pgbackend.RetrieveParameterStatuses(opened, string(c.name))
 		if err != nil {
@@ -191,7 +203,7 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 	inv, err := New(Config{
 		Store: o.Store, Blue: rt[pin.Blue], Green: rt[pin.Green], Statuses: statuses,
 		LSN: o.LSN, Tenants: o.Tenants, Preferred: o.Preferred, Logf: o.Logf,
-		Holder: o.Store.Holder(), BeginWait: o.BeginWait, ReportSessionState: o.ReportSessionState, NoReadDetection: o.NoReadDetection, WriteWindow: o.WriteWindow, TenantMaxConns: o.TenantMaxConns, TenantMaxWait: o.TenantMaxWait,
+		Holder: o.Store.Holder(), BeginWait: o.BeginWait, ReportSessionState: o.ReportSessionState, NoReadDetection: o.NoReadDetection, Reenter: reenter, WriteWindow: o.WriteWindow, TenantMaxConns: o.TenantMaxConns, TenantMaxWait: o.TenantMaxWait,
 		// A cluster can refuse a proxy that the store still accepts, for
 		// example when two stores disagree. It cannot recover by itself.
 		Refused: func(c pin.Cluster) {

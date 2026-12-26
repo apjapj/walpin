@@ -71,6 +71,10 @@ type Config struct {
 	// (temporary tables, session advisory locks, LISTEN, SQL PREPARE, WITH HOLD
 	// cursors), counts it and logs it once for each tenant and kind.
 	ReportSessionState bool
+	// Reenter names the clusters whose guard has walpin.reenter (0.47.0 or
+	// later). There the proxy records a server connection's backend on its
+	// first checkout only. Elsewhere it calls walpin.enter every time.
+	Reenter map[pin.Cluster]bool
 	// NoReadDetection stops the proxy asking the cluster for the connection's
 	// WAL count after every transaction. Every transaction then counts as a
 	// write, as on a server older than PostgreSQL 18: safe, but pins last longer.
@@ -423,7 +427,14 @@ func (b *pinBackend) acquire(ctx context.Context, req session.LinkRequest) (_ se
 	if apply != "" {
 		apply += "; "
 	}
-	start, err := pl.query(ctx, "SELECT pg_stat_force_next_flush(), "+enterCall(cfg.Holder, epoch)+"; "+apply+watchedValues)
+	// enter records the backend on the cluster, for the reaper to wait for. Once
+	// it has succeeded on a server connection the record is there for as long as
+	// the backend lives, so later checkouts skip looking it up.
+	call := enterCall(cfg.Holder, epoch)
+	if cfg.Reenter[owner] && pl.recorded() {
+		call = reenterCall(cfg.Holder, epoch)
+	}
+	start, err := pl.query(ctx, "SELECT pg_stat_force_next_flush(), "+call+"; "+apply+watchedValues)
 	pl.start = start
 	if err != nil {
 		b.inv.stats.beginErrors.Add(1)
@@ -453,6 +464,7 @@ func (b *pinBackend) acquire(ctx context.Context, req session.LinkRequest) (_ se
 		return session.AcquiredLink{}, false, fmt.Errorf("tenant %q on %s: %s: %w", b.tenant, owner, what, err)
 	}
 	pl.entered = true
+	pl.keepRecorded()
 	// Where the connection's WAL count stood when its last transaction through
 	// this proxy ended. If there is none, the transaction will count as a write.
 	if pl.countsWAL() {
@@ -571,6 +583,30 @@ func (l *pinLink) keepWAL(n string) {
 	}
 }
 
+// recordedKey marks, in the connection's custom data, a server connection whose
+// backend walpin.enter has recorded for the holder named there. It lives in this
+// process, where no client can set it, and ends with the connection.
+const recordedKey = "walpin.recorded"
+
+// recorded reports whether walpin.enter has succeeded on this server connection
+// for this proxy's holder.
+func (l *pinLink) recorded() bool {
+	pc := l.pgConn()
+	if pc == nil {
+		return false
+	}
+	h, _ := pc.CustomData()[recordedKey].(pin.HolderID)
+	return h != "" && h == l.b.inv.cfg.Holder
+}
+
+// keepRecorded notes that the guard was entered on this server connection, which
+// the first time is through walpin.enter.
+func (l *pinLink) keepRecorded() {
+	if pc := l.pgConn(); pc != nil {
+		pc.CustomData()[recordedKey] = l.b.inv.cfg.Holder
+	}
+}
+
 // scrub removes what a client's session left on the server connection, so that
 // the next client, who may be another tenant's, does not find it. The library's
 // own reset covers settings and roles only, and runs after this; they are reset
@@ -598,6 +634,12 @@ func enterCall(h pin.HolderID, e pin.Epoch) string {
 		return "walpin.enter('" + string(h) + "')"
 	}
 	return fmt.Sprintf("walpin.enter('%s', '%s', %d)", h, e.System, e.Timeline)
+}
+
+// reenterCall is enterCall for a server connection whose backend walpin.enter
+// has already recorded for the holder.
+func reenterCall(h pin.HolderID, e pin.Epoch) string {
+	return "walpin.re" + strings.TrimPrefix(enterCall(h, e), "walpin.")
 }
 
 func leaveCall(h pin.HolderID, e pin.Epoch) string {
