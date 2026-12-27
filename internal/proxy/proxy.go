@@ -136,6 +136,9 @@ type stats struct {
 	// beginWaitMax is the longest such wait, in nanoseconds.
 	beginWaited  atomic.Uint64
 	beginWaitMax atomic.Int64
+	// returnWaitTimeouts counts transactions that took another connection
+	// because the session's last one was not back within returnWait.
+	returnWaitTimeouts atomic.Uint64
 	// refusedLogins counts logins turned away for their settings; ignored
 	// counts settings a client asked for and did not get, at login or later.
 	refusedLogins atomic.Uint64
@@ -169,6 +172,9 @@ func (i *Inventory) WriteMetrics(w io.Writer) {
 	fmt.Fprintln(w, "# HELP walpin_proxy_begin_retries_total Attempts to start a transaction that failed and were tried again within -begin-wait.")
 	fmt.Fprintln(w, "# TYPE walpin_proxy_begin_retries_total counter")
 	fmt.Fprintf(w, "walpin_proxy_begin_retries_total %d\n", i.stats.beginRetries.Load())
+	fmt.Fprintln(w, "# HELP walpin_proxy_return_wait_timeouts_total Transactions that took another server connection because the one of the session's last transaction was not back in the pool in time.")
+	fmt.Fprintln(w, "# TYPE walpin_proxy_return_wait_timeouts_total counter")
+	fmt.Fprintf(w, "walpin_proxy_return_wait_timeouts_total %d\n", i.stats.returnWaitTimeouts.Load())
 	fmt.Fprintln(w, "# HELP walpin_proxy_begin_waited_total Transactions that started after at least one retry.")
 	fmt.Fprintln(w, "# TYPE walpin_proxy_begin_waited_total counter")
 	fmt.Fprintf(w, "walpin_proxy_begin_waited_total %d\n", i.stats.beginWaited.Load())
@@ -403,6 +409,12 @@ func (b *pinBackend) acquire(ctx context.Context, req session.LinkRequest) (_ se
 	if owner == pin.Green {
 		inner = cfg.Green
 	}
+	// The session's last connection may still be on its way back to the pool:
+	// taking another now would open one more than the session needs.
+	st := b.inv.stateOf(req)
+	if st.awaitReturn(ctx, returnWait) {
+		b.inv.stats.returnWaitTimeouts.Add(1)
+	}
 	ac, err := inner.Checkout(ctx, req)
 	if err != nil {
 		// Nothing ran, so nothing was written.
@@ -415,7 +427,6 @@ func (b *pinBackend) acquire(ctx context.Context, req session.LinkRequest) (_ se
 	}
 	l := ac.Link
 	pl := &pinLink{Link: l, b: b, owner: owner, tok: tok, epoch: epoch}
-	st := b.inv.stateOf(req)
 	pl.state = st
 	// The guard: while this connection is checked out the cluster knows a live
 	// holder is using it, so a fence waits for it, and a fenced holder is
@@ -496,7 +507,15 @@ type pinLink struct {
 	start string
 	// free gives back the tenant's place under TenantMaxConns.
 	free func()
+	// returned is closed, once, when the connection is back in the pool after
+	// a release that went on in the background; nil otherwise.
+	returned chan struct{}
+	back     sync.Once
 }
+
+// returnWait is the longest a transaction waits for the connection of the
+// session's last one to be back in the pool before it takes another.
+const returnWait = 100 * time.Millisecond
 
 // walRecords reads how many WAL records this connection's backend has written.
 // It is only current after a statement that ran pg_stat_force_next_flush. It
@@ -730,6 +749,8 @@ func (l *pinLink) Release() error {
 				l.b.inv.ignored(inSession, l.b.tenant, name, "was set for the session and has been reset; set it inside each transaction")
 			}
 		}
+		l.returned = make(chan struct{})
+		l.state.willReturn(l.returned)
 		l.b.inv.ending.Add(1)
 		go func() {
 			defer l.b.inv.ending.Done()
@@ -796,6 +817,9 @@ func (l *pinLink) finish(read, known bool) error { return l.finishAs(read, known
 // finishAs is finish; assumed marks a transaction counted as a write without asking the cluster.
 func (l *pinLink) finishAs(read, known, assumed bool) error {
 	err := l.Link.Release()
+	if l.returned != nil {
+		l.back.Do(func() { close(l.returned) })
+	}
 	l.once.Do(func() {
 		if l.free != nil {
 			l.free()

@@ -358,6 +358,7 @@ TLS, so on a network you do not trust put a TLS-terminating proxy in front, or k
 | `walpin_proxy_begin_waited_total` | The proxy: transactions that started after at least one retry |
 | `walpin_proxy_begin_wait_max_seconds` | The proxy: the longest such wait since start (a gauge). Compare with `-begin-wait`; [runbook](runbook-failover.md) |
 | `walpin_proxy_begin_retries_total` | The proxy: attempts to start a transaction that failed and were retried; a rising count means the pin store or a cluster is struggling |
+| `walpin_proxy_return_wait_timeouts_total` | The proxy (0.48.0): transactions that took another server connection because the one of the session's last transaction was not back in the pool within 100 ms. Zero in normal running; a rising count means a cluster is slow to answer the proxy's own statements after a transaction |
 | `walpin_proxy_pending_completions` | The proxy: ended transactions it is still trying to record |
 | `walpin_proxy_refused_logins_total` | The proxy: logins refused for [settings](proxy.md#client-settings) it cannot apply |
 | `walpin_proxy_ignored_settings_total{when}` | The proxy: client settings that did not take effect, at `login` or in a `session` (not those [applied](proxy.md#client-settings)) |

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"net/url"
@@ -131,6 +132,52 @@ type state struct {
 	mu    sync.Mutex
 	apply map[string]string
 	sql   string // the statement that applies them, or empty
+	// returning is closed when the server connection of the session's last
+	// transaction is back in the pool; nil if none is on its way.
+	returning chan struct{}
+}
+
+// willReturn notes that the connection of the session's last transaction is
+// being returned in the background; ch is closed when it is back.
+func (s *state) willReturn(ch chan struct{}) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.returning = ch
+	s.mu.Unlock()
+}
+
+// awaitReturn waits, for at most d, until the connection of the session's last
+// transaction is back in the pool, and says whether the wait ran out. The
+// client is answered before that connection is returned, so a client that
+// sends its next statement at once would otherwise be given a second
+// connection while the first is on its way back.
+func (s *state) awaitReturn(ctx context.Context, d time.Duration) (timedOut bool) {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	ch := s.returning
+	s.mu.Unlock()
+	if ch == nil {
+		return false
+	}
+	select {
+	case <-ch:
+		return false
+	default:
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ch:
+		return false
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
 }
 
 func (s *state) set(apply map[string]string) {

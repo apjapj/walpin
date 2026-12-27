@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.48.0 - 2026-12-27
+### Fixed
+- **A session no longer takes a second server connection while its last one is on the way back to the pool.**
+  The proxy answers the client as soon as a transaction has left the guard and returns the server connection
+  to the pool a moment later. A client that sent its next statement at once found its connection still out and
+  was given another one, so a busy session held up to two, and the first transaction on the other connection
+  was counted as `unknown` in `walpin_proxy_transactions_total`. A session's next transaction now waits for
+  that return, for at most 100 ms; `walpin_proxy_return_wait_timeouts_total` counts the waits that ran out.
+  With 256 clients on two proxies of 200 pooled connections each (fewer clients than connections, 32 tenants,
+  two runs a version for 0.47.0 and for this one, taken in turns, sampled every 2 seconds): the client
+  backends on the cluster the run starts on went from 225 to 227 on average and 392 to 399 at most, to 162 to
+  165 and 268; on PostgreSQL 18 and 19 the share of transactions counted `unknown` went from 9.0–9.1 % to
+  2.3 %. With 512 clients, more than the pools hold, the number of connections was the same and that share
+  went from 8.8–9.3 % to 7.0–7.5 % (three runs a version). Writes done, the time to `walpin finish` and the
+  longest hold of a tenant stayed in the same ranges in both cases, and no write or read failed. In one more
+  run of each case the wait ran out 0 times in 2.5 million transactions with 256 clients and 9 times in 2.5
+  million with 512. Present since
+  at least 0.46.0.
+
 ## 0.47.0 - 2026-12-26
 ### Added
 - **Where a drain's time goes.** The runner now times the three parts of every drain: `start` (the wait for
