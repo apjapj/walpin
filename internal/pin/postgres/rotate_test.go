@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -323,8 +324,19 @@ func TestRotationWaitsForADump(t *testing.T) {
 // key whatever the table's statistics say. Analysed with a few records in it,
 // as a table is just after it comes into use, the planner used to pick the
 // index on tenant, and each record then cost a scan of all its tenant's
-// entries once the table had grown.
+// entries once the table had grown. Vacuumed and analysed with no record in
+// it, as a table is between its slots, and not truncated since, the planner
+// took it to hold one row and read the whole table for every batch.
 func TestEndingARecordUsesThePrimaryKey(t *testing.T) {
+	t.Run("analysed with a few records", func(t *testing.T) {
+		endingARecordUsesThePrimaryKey(t, "id NOT IN (SELECT id FROM walpin_store.txns_2 ORDER BY id DESC LIMIT 5)")
+	})
+	t.Run("analysed empty", func(t *testing.T) { endingARecordUsesThePrimaryKey(t, "true") })
+}
+
+var pkeyLookup = regexp.MustCompile(`txns_2_pkey[^\n]*\n\s+Index Cond: \(+id = `)
+
+func endingARecordUsesThePrimaryKey(t *testing.T, ended string) {
 	dsn := newStore(t)
 	ctx := context.Background()
 	c, err := pgx.Connect(ctx, dsn)
@@ -337,18 +349,19 @@ ALTER TABLE walpin_store.txns_2 SET (autovacuum_enabled = off);
 INSERT INTO walpin_store.pins (tenant, owner) SELECT 'tenant_' || g, 'blue' FROM generate_series(0, 31) g;
 INSERT INTO walpin_store.txns_2 (tenant, holder, started)
   SELECT 'tenant_' || g % 32, 'holder_' || g % 2, g FROM generate_series(1, 6000) g;
-DELETE FROM walpin_store.txns_2 WHERE id NOT IN (SELECT id FROM walpin_store.txns_2 ORDER BY id DESC LIMIT 5)`); err != nil {
+DELETE FROM walpin_store.txns_2 WHERE `+ended); err != nil {
 		t.Fatal(err)
 	}
-	for _, sql := range []string{"VACUUM walpin_store.txns_2", "ANALYZE walpin_store.txns_2"} {
+	// TRUNCATE off: under load vacuum does not get the lock to give the pages back.
+	for _, sql := range []string{"VACUUM (TRUNCATE off) walpin_store.txns_2", "ANALYZE walpin_store.txns_2"} {
 		if _, err := c.Exec(ctx, sql); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// The table grows and is not analysed again: 20,000 records, all but a few ended.
+	// The table grows and is not analysed again: 150,000 records, all but a few ended.
 	if _, err := c.Exec(ctx, `
 INSERT INTO walpin_store.txns_2 (tenant, holder, started)
-  SELECT 'tenant_' || g % 32, 'holder_' || g % 2, g FROM generate_series(1, 20000) g;
+  SELECT 'tenant_' || g % 32, 'holder_' || g % 2, g FROM generate_series(1, 150000) g;
 DELETE FROM walpin_store.txns_2 WHERE id % 100 <> 0`); err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +384,8 @@ DELETE FROM walpin_store.txns_2 WHERE id % 100 <> 0`); err != nil {
 		"batch":    {completeBatchSQL([parts]bool{2: true}, 0), []any{ids, tenants, lsns, "holder_0", int64(1), writes, partOf}},
 	} {
 		// The simple protocol puts the values into the statement, as a custom plan does.
-		for _, mode := range []pgx.QueryExecMode{pgx.QueryExecModeSimpleProtocol, pgx.QueryExecModeDescribeExec} {
+		// endMode is how they are sent: planned at each execution.
+		for _, mode := range []pgx.QueryExecMode{pgx.QueryExecModeSimpleProtocol, endMode} {
 			tx, err := c.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -395,7 +409,7 @@ DELETE FROM walpin_store.txns_2 WHERE id % 100 <> 0`); err != nil {
 				t.Fatal(err)
 			}
 			p := plan.String()
-			if !strings.Contains(p, "txns_2_pkey") || strings.Contains(p, "txns_2_tenant") || strings.Contains(p, "txns_2_holder") || strings.Contains(p, "Seq Scan on txns_2") {
+			if !pkeyLookup.MatchString(p) || strings.Contains(p, "txns_2_tenant") || strings.Contains(p, "txns_2_holder") || strings.Contains(p, "Seq Scan on txns_2") {
 				t.Errorf("%s (mode %v) does not find its record through the primary key alone:\n%s", name, mode, p)
 			}
 		}

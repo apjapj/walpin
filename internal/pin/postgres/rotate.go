@@ -138,6 +138,13 @@ const (
 	holderIs = "holder || '' ="
 )
 
+// endMode is how the statements that end a record are sent: planned at every
+// execution, with their values, not once per connection. A plan kept from when
+// a table was small reads all of it for each record once it has grown, and
+// nothing tells PostgreSQL to plan again until the next analyse or truncate.
+// Planning one costs a fraction of a millisecond.
+const endMode = pgx.QueryExecModeCacheDescribe
+
 // deleteSQL removes one record from txns_<part>.
 func deleteSQL(part int) string {
 	return fmt.Sprintf("DELETE FROM walpin_store.txns_%d WHERE id = $1 AND %s $2 AND %s $3", part, tenantIs, holderIs)
@@ -160,6 +167,17 @@ SELECT EXISTS (SELECT 1 FROM d)`, deleteSQL(from), to)
 // the tables named by used, and records for each tenant that wrote the highest
 // position among its records that were there, in prog_<to>. One statement, so
 // a record never goes without its position. It returns what it deleted.
+//
+// The delete does not join the batch: it takes the records whose id is in the
+// batch and checks each one's table and tenant by its place there (ids come
+// from one sequence, so an id is in the batch once). With a join the planner
+// chose which side to start from by how many rows it took the table to hold,
+// and a table that vacuum had found empty (it is, between its slots) and that
+// had not been truncated since was taken to hold one: the plan read the whole
+// table for every batch, the ended records included, 1 to 5 s a batch late in
+// a slot (loadlab, walpin-finish, 27 December 2026, 1,024 clients). Now the
+// only choice left is how to find the ids, and endMode has that made for the
+// table as it is.
 func completeBatchSQL(used [parts]bool, to int) string {
 	var b strings.Builder
 	b.WriteString(`WITH b AS (
@@ -171,8 +189,9 @@ func completeBatchSQL(used [parts]bool, to int) string {
 			continue
 		}
 		fmt.Fprintf(&b, `, d%[1]d AS (
-  DELETE FROM walpin_store.txns_%[1]d x USING b
-  WHERE b.part = %[1]d AND x.id = b.id AND x.%[2]s b.tenant AND x.%[3]s $4 RETURNING x.id, x.tenant, %[1]d AS part
+  DELETE FROM walpin_store.txns_%[1]d x
+  WHERE x.id = ANY($1::bigint[]) AND ($7::int[])[array_position($1::bigint[], x.id)] = %[1]d
+    AND x.%[2]s ($2::text[])[array_position($1::bigint[], x.id)] AND x.%[3]s $4 RETURNING x.id, x.tenant, %[1]d AS part
 )`, n, tenantIs, holderIs)
 		all = append(all, fmt.Sprintf("SELECT * FROM d%d", n))
 	}
@@ -211,6 +230,7 @@ func (s *Store) rotate(ctx context.Context) {
 // hold up the transactions that queue behind the request.
 func (s *Store) empty(ctx context.Context, n int) error {
 	var progBytes, txnsBytes int64
+	var progErr error
 	if err := s.pool.QueryRow(ctx, fmt.Sprintf(
 		"SELECT pg_relation_size('walpin_store.prog_%[1]d'), pg_relation_size('walpin_store.txns_%[1]d')", n)).Scan(&progBytes, &txnsBytes); err != nil {
 		return err
@@ -226,11 +246,11 @@ TRUNCATE walpin_store.prog_%[1]d`, n))
 			return err
 		})
 		if err != nil {
-			return err
+			progErr = err // still try txns_<n>: its truncate is what resets its statistics
 		}
 	}
 	if txnsBytes > 0 {
-		return s.write(ctx, func(tx pgx.Tx) error {
+		err := s.write(ctx, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = '100ms'; LOCK TABLE walpin_store.txns_%d IN ACCESS EXCLUSIVE MODE", n)); err != nil {
 				return err
 			}
@@ -241,8 +261,11 @@ TRUNCATE walpin_store.prog_%[1]d`, n))
 			_, err := tx.Exec(ctx, fmt.Sprintf("TRUNCATE walpin_store.txns_%d", n))
 			return err
 		})
+		if err != nil {
+			return err
+		}
 	}
-	return nil
+	return progErr
 }
 
 // writeRotateMetrics: only a store that has been asked to Release (a runner's)

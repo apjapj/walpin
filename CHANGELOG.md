@@ -30,6 +30,24 @@
   stayed in the same ranges. On PostgreSQL 17 and older every transaction is still `unknown`: those versions
   give no count for one connection.
 
+- **Recording the ends of transactions in the PostgreSQL pin store can no longer slow to seconds because of
+  what the planner believes about a record table.** In one of six runs with 1,024 clients (PostgreSQL 18)
+  both proxies failed to record ends in time about 33,000 times in six seconds: the statement that records a
+  batch of ends went from 0.4 ms to 1 to 5 s. Clients were not affected and the pins stayed, but one proxy
+  took 7 seconds to stop. Autovacuum had analysed a record table between two of its turns, while it was
+  empty; the runner's truncate, which resets that, was skipped because the step before it could not get its
+  lock in 11 tries; and PostgreSQL, taking the table to hold one row, read all of it for every batch, the
+  ended records included. The statement no longer joins the batch to the table, so that choice is gone; the
+  statements that end a record are planned at each execution, for the table as it is; and the runner tries
+  the truncate even when the step before it fails. A test analyses a record table while empty and with a few
+  records, lets it grow, and checks that each record is found through its key. A milder form (5 to 9 ms a
+  batch, no effect seen on clients) showed in about one run in four before and in none of 12 runs with the
+  change. Planning at each execution costs about 0.1 ms a batch: over two runs a build on PostgreSQL 16, 18
+  and 19, taken in turns, writes done were 1.1 % lower on average with 512 clients and 1.5 % lower with
+  1,024, inside the spread between runs of one build. The slow form came up once in six runs without the
+  change, so the six runs at 1,024 clients with it do not by themselves show it gone; the test does.
+  Present since 0.44.0.
+
 ### Changed
 - **The proxy opens its pin store connections when it starts.** Until now it opened each one when a
   transaction first needed it, so the first burst of clients waited for new connections. In one test run of

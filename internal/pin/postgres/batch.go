@@ -414,7 +414,7 @@ func (s *Store) flushCompletes(reqs []*completeReq) {
 	// recorded together, as for a single Complete.
 	err := s.statement(context.Background(), func(ctx context.Context, q *pgxpool.Conn) error {
 		clear(deleted)
-		rows, err := q.Query(ctx, completeBatchSQL(used, partAt(now)), ids, tenants, lsns, string(s.holder), now, writes, partOf)
+		rows, err := q.Query(ctx, completeBatchSQL(used, partAt(now)), endMode, ids, tenants, lsns, string(s.holder), now, writes, partOf)
 		if err != nil {
 			return err
 		}

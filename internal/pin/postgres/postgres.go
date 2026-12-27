@@ -488,7 +488,7 @@ func deleteTxn(ctx context.Context, q *pgxpool.Conn, holder pin.HolderID, tenant
 	if !ok {
 		return pin.ErrUnknownToken
 	}
-	tag, err := q.Exec(ctx, deleteSQL(part), id, tenant, string(holder))
+	tag, err := q.Exec(ctx, deleteSQL(part), endMode, id, tenant, string(holder))
 	if err != nil {
 		return err
 	}
@@ -527,7 +527,7 @@ func (s *Store) completeOne(ctx context.Context, r *completeReq) error {
 			return pin.ErrUnknownToken
 		}
 		var deleted bool
-		if err := q.QueryRow(ctx, completeSQL(part, partAt(r.now)), id, r.tenant, string(s.holder), r.lsn, r.now).Scan(&deleted); err != nil {
+		if err := q.QueryRow(ctx, completeSQL(part, partAt(r.now)), endMode, id, r.tenant, string(s.holder), r.lsn, r.now).Scan(&deleted); err != nil {
 			return err
 		}
 		if !deleted {
