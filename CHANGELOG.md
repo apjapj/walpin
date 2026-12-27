@@ -44,8 +44,17 @@
   batch, no effect seen on clients) showed in about one run in four before and in none of 12 runs with the
   change. Planning at each execution costs about 0.1 ms a batch: over two runs a build on PostgreSQL 16, 18
   and 19, taken in turns, writes done were 1.1 % lower on average with 512 clients and 1.5 % lower with
-  1,024, inside the spread between runs of one build. The slow form came up once in six runs without the
-  change, so the six runs at 1,024 clients with it do not by themselves show it gone; the test does.
+  1,024, inside the spread between runs of one build. To compare the builds with the conditions present, a
+  helper on the rig then vacuumed and analysed each record table while empty and kept the truncate from
+  happening, for whole runs (one run a build with 512 and with 1,024 clients on PostgreSQL 16, 18 and 19).
+  Before the change: the milder form in two of three runs with 512 clients, and with 1,024 clients on
+  PostgreSQL 16 a batch of up to 1.7 s and 3,291 failures to record an end in two seconds. With the change:
+  no failure, and no variant of the statement above 0.6 ms on average in the six runs. The stall came up
+  once in six ordinary runs and in one of three forced ones without the change, so these runs show the
+  direction and the test is what holds it. What kept the runner from its lock was sampled ten times a
+  second in one more ordinary run: the queries that list the pins and the proxies with their counts of
+  transactions in flight (`walpin status`, and the runner before it starts drains), which read all the record tables and
+  ran for up to 0.75 s there.
   Present since 0.44.0.
 
 ### Changed
