@@ -74,9 +74,9 @@ func (f storeFlags) check() error {
 	return nil
 }
 
-func (f storeFlags) open(ctx context.Context, minHold time.Duration) (pinStore, error) {
+func (f storeFlags) open(ctx context.Context, minHold time.Duration, more ...postgres.Option) (pinStore, error) {
 	if *f.dsn != "" {
-		s, err := postgres.Open(ctx, *f.dsn, minHold, nil, postgres.WithTimeout(*f.timeout), postgres.WithCompleteFlushers(*f.flushers), postgres.WithBeginFlushers(*f.begins), postgres.WithDirectCalls(*f.direct), postgres.WithPoolSize(*f.pool), postgres.WithMaxClockSkew(*f.skew))
+		s, err := postgres.Open(ctx, *f.dsn, minHold, nil, append(more, postgres.WithTimeout(*f.timeout), postgres.WithCompleteFlushers(*f.flushers), postgres.WithBeginFlushers(*f.begins), postgres.WithDirectCalls(*f.direct), postgres.WithPoolSize(*f.pool), postgres.WithMaxClockSkew(*f.skew))...)
 		if err != nil {
 			return nil, err
 		}

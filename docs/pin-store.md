@@ -69,7 +69,15 @@ a `.pgpass` file. Give exactly one of a file and a connection string.
   CPUs) if that is larger. `pool_max_conns` in the connection string sets it
   exactly. A proxy also keeps one connection for its heartbeat, so that traffic
   cannot delay it. Each proxy holds up to that many connections plus one, so
-  check its `max_connections` if you run several proxies. Each proxy
+  check its `max_connections` if you run several proxies. Since 0.48.0 a proxy
+  opens all of them at start and keeps them (`-store-min-conns`, default -1:
+  as many as the pool allows; 0 opens them when first needed, as before), so
+  count the full pool for every proxy from the moment it starts. A connection
+  is opened inside the call that needs it and that call waits for it alone, so
+  one that is slow to open at the first burst of transactions cost a client
+  its whole `-begin-wait`. For the same reason opening one connection, name
+  look-up included, is limited to 2 seconds unless the connection string sets
+  `connect_timeout`. Each proxy
   transaction makes two store writes, each a single statement; see
   [cost](proxy.md#cost) for what the pool size changes.
 - Connect to the server directly or through a pooler, to a primary.
@@ -125,7 +133,8 @@ so that proxies and the runner find the new primary without a restart:
 host=pins-a,pins-b port=5432,5432 user=walpin dbname=walpin target_session_attrs=read-write connect_timeout=2
 ```
 Keep `connect_timeout` well below `-store-timeout`, so that a dead first server
-leaves time to try the second.
+leaves time to try the second. Without one in the connection string walpin uses
+2 seconds (since 0.48.0; before, none).
 
 **Tested so far:** a failover under load with synchronous replication, three
 runs on 0.37.1 with the proxy and the store's primary on one host and the

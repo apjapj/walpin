@@ -19,6 +19,7 @@ import (
 	"github.com/apjapj/walpin/internal/obs"
 	"github.com/apjapj/walpin/internal/pg"
 	"github.com/apjapj/walpin/internal/pin"
+	"github.com/apjapj/walpin/internal/pin/postgres"
 	"github.com/apjapj/walpin/internal/proxy"
 	"github.com/apjapj/walpin/internal/ramp"
 	"github.com/apjapj/walpin/internal/runner"
@@ -298,6 +299,7 @@ func proxyCmd(args []string) int {
 	lease := fs.Duration("lease-ttl", 10*time.Second, "how long a heartbeat keeps this proxy alive; after that the runner reaps it")
 	maxConns := fs.Int("max-conns", 20, "most connections the proxy keeps to each cluster, shared by all clients")
 	minConns := fs.Int("min-conns", 0, "connections to each cluster the proxy opens at start and keeps open, so that the first transactions sent to a cluster do not wait for connections to be opened; at most -max-conns")
+	storeMinConns := fs.Int("store-min-conns", -1, "connections to a PostgreSQL pin store the proxy opens at start and keeps open, so that the first transactions do not wait for them to be opened; -1: as many as -store-pool allows, 0: open them when first needed")
 	maxClients := fs.Int("max-client-conns", 1000, "most client connections admitted at once; more are refused (SQLSTATE 53300)")
 	maxPending := fs.Int("max-pending-logins", 0, "most connections negotiating TLS or logging in at once; a login that finds more is refused with an error, logged and counted (0: the same as -max-client-conns)")
 	allowIgnored := fs.Bool("allow-ignored-settings", false, "let in clients that ask for connection settings the proxy cannot apply, with a warning, instead of refusing them")
@@ -315,6 +317,10 @@ func proxyCmd(args []string) int {
 	}
 	if *maxConns < 1 || *maxConns > 10000 {
 		fmt.Fprintln(os.Stderr, "walpin proxy: -max-conns must be 1 to 10000")
+		return 2
+	}
+	if *storeMinConns < -1 {
+		fmt.Fprintln(os.Stderr, "walpin proxy: -store-min-conns must be -1 or more")
 		return 2
 	}
 	if *minConns < 0 || *minConns > *maxConns {
@@ -376,7 +382,7 @@ func proxyCmd(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	starting := newStartup()
-	s, err := store.open(ctx, *minHold)
+	s, err := store.open(ctx, *minHold, postgres.WithMinConns(*storeMinConns))
 	starting.done("pin store")
 	if err != nil {
 		log.Printf("walpin proxy: %v (after %v)", err, starting)

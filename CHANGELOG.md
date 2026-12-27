@@ -18,6 +18,39 @@
   run of each case the wait ran out 0 times in 2.5 million transactions with 256 clients and 9 times in 2.5
   million with 512. Present since
   at least 0.46.0.
+- **On PostgreSQL 18 and newer no transaction is counted `unknown` any more because of where it fell.** The
+  proxy keeps a connection's count of WAL records between transactions and compares it after each one. It had
+  no count for the first transaction on a connection, and none for the first one after a transaction it had
+  counted `assumed` (the tenant wrote within `-write-window`, so the count was not read), and it counted both
+  `unknown`. It now reads the count as such a transaction starts, one more short query on the server
+  connection, and a transaction that started inside the write window is counted `assumed` even if the window
+  ended while it ran. In the same two cases as above (two runs a build, taken in turns) the share of
+  `unknown` on PostgreSQL 18 and 19 went from 2.3 % with 256 clients and 7.0–7.5 % with 512 to 0, and it was
+  0 in all 24 runs made on those versions with this change. Writes done, the time to `walpin finish` and the holds
+  stayed in the same ranges. On PostgreSQL 17 and older every transaction is still `unknown`: those versions
+  give no count for one connection.
+
+### Changed
+- **The proxy opens its pin store connections when it starts.** Until now it opened each one when a
+  transaction first needed it, so the first burst of clients waited for new connections. In one test run of
+  the 512-client case, out of about 860 proxy logs kept since 22 December, one new connection took more than
+  5 seconds to open at that burst; the transaction waiting for it gave up after `-begin-wait` and the client's
+  write failed. The pin store's log shows no error and no slow statement in those seconds, and why that
+  connection was slow to open was not found. `-store-min-conns` sets how many are opened: -1, the default, as
+  many as `-store-pool` allows; 0, none until needed, as before. A connection that cannot be opened at start
+  is logged and left for later; the proxy still starts. With the rig's pool of 48 the pin store step of the
+  start went from 9–13 ms to 58–77 ms. Check that the pin store's `max_connections` covers every proxy's
+  pool.
+- **Opening a pin store connection gives up after 2 seconds**, the name look-up included, unless the
+  connection string sets `connect_timeout`. There was no limit before, so one connection that hung held its
+  caller until that caller's own time ran out. The slow connection above could not be brought back on
+  demand, so this is checked by a test against a server that accepts and never answers, not by the rig.
+  With both changes (two runs a build at 256 and at 512 clients on PostgreSQL 16, 18 and 19, taken in turns)
+  writes done, the time to `walpin finish` and the holds stayed in the same ranges, no write or read failed
+  and no transaction gave up waiting for the pin store.
+
+### Added
+- `-store-min-conns` on `walpin proxy`, described above.
 
 ## 0.47.0 - 2026-12-26
 ### Added

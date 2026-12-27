@@ -38,6 +38,7 @@ walpin proxy -store /var/lib/walpin/pins.db -tenants acme,globex \
 | `-store-dsn` | `$WALPIN_STORE_DSN` | [PostgreSQL pin store](pin-store.md), instead of `-store` |
 | `-store-timeout` | 5s | Longest one call to the PostgreSQL store may take |
 | `-store-pool` | 32 | Most connections to the PostgreSQL store; `pool_max_conns` in the connection string wins |
+| `-store-min-conns` | -1 | Connections to the PostgreSQL store opened at start and kept open, so that the first transactions do not wait for them to be opened; -1: as many as the pool allows, 0: open them when first needed (0.48.0) |
 | `-store-direct-calls` | -1 (from the pool size: 10 at a pool of 32) | How many start and how many end records may be written as single statements at once before calls are batched; more go directly while nothing is queued and the pool has a free connection. 0 batches everything |
 | `-store-complete-flushers`, `-store-begin-flushers` | 4, 8 | Batches of end-of-transaction and start-of-transaction records in the PostgreSQL store at once, at most a quarter and half of the pool; 0 writes each call on its own |
 | `-store-max-clock-skew` | 2s | How far this host's clock may be from the PostgreSQL store server's: beyond it the proxy (and the runner) refuses to start, and logs it once a minute if it happens later; 0 turns the check off. Metric `walpin_store_clock_skew_seconds` |
@@ -895,8 +896,9 @@ Early software, not yet for production use: see [limits](limits.md) and
 - **Read detection needs PostgreSQL 18** (per-backend WAL counters). On an older
   server every transaction counts as a write: safe, but pins last longer.
   Since 0.46.0 the count is read once for each transaction, after it, and kept on the server connection as the
-  next one's starting point; the first transaction on a connection has none and counts as "unknown", which is
-  treated as a write. On an older server the statement is not sent. Before 0.46.0 it was sent twice per
+  next one's starting point. A connection with none (on its first use, or after a transaction that was assumed
+  to write) has it read as the transaction starts, since 0.48.0; before that such a transaction counted as
+  "unknown", which is treated as a write. On an older server the statement is not sent. Before 0.46.0 it was sent twice per
   transaction: at 512 clients that slowed the other cluster's apply worker enough to hold drains up on 18 and
   later ([runbook](runbook-migration.md#6-ending-the-migration)), and on 16 and 17 it failed each time and the
   server logged an error per transaction. With one statement, 18 and 19 still drain more slowly than 16 at that
@@ -923,8 +925,9 @@ Early software, not yet for production use: see [limits](limits.md) and
   writes (`kind="assumed"` in `walpin_proxy_transactions_total`): its pin moves on to the cluster's position at
   the end of each. Only measured writes open the window, so a tenant that stops writing is asked about again
   within the window and its reads are reads again. After an assumed write the count kept on that server
-  connection is forgotten, so the next transaction asked about on it, whichever tenant's, is `unknown`: treated
-  as a write, but it opens no window. This is what keeps the question off a busy cluster: with 512
+  connection is forgotten, so for the next transaction asked about on it, whichever tenant's, the count is read
+  again as it starts (since 0.48.0; before, that transaction was `unknown`: treated as a write, but it opened
+  no window). This is what keeps the question off a busy cluster: with 512
   clients writing without pause, 99% of transactions were not asked about, and `walpin finish` said yes after 4
   to 10 seconds on PostgreSQL 18 and 19 in 8 of 8 runs (16: 7 and 9), against 10 to 14 seconds and one run that
   never finished with `-write-window 0` (4 runs). The price: a tenant that reads within the window after a

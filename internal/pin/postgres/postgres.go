@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"math/rand/v2"
 	"strings"
@@ -53,6 +54,10 @@ const (
 // DefaultTimeout bounds each call to the store unless WithTimeout says
 // otherwise.
 const DefaultTimeout = 5 * time.Second
+
+// DefaultConnectTimeout bounds opening one connection to the store, name
+// look-up included, unless the connection string sets connect_timeout.
+const DefaultConnectTimeout = 2 * time.Second
 
 // Option changes how Open behaves.
 type Option func(*Store)
@@ -110,6 +115,8 @@ type Store struct {
 	slow    slowCalls
 	// flushers and batch group Complete calls; see batch.go.
 	completeFlushers, beginFlushers, poolSize, directCalls int
+	// minConns connections are opened by Open and kept; below zero, all of them.
+	minConns int
 	// maxSkew, wallClock and clock compare this host's clock with the server's; see clock.go.
 	maxSkew   time.Duration
 	wallClock bool
@@ -152,6 +159,21 @@ func connect(ctx context.Context, dsn string, size int, opts ...func(*pgxpool.Co
 	// Single-statement writes run in their own transaction; make it the same
 	// isolation level as the others whatever the server's default.
 	cfg.ConnConfig.RuntimeParams["default_transaction_isolation"] = "read committed"
+	// A new connection is opened inside the call that needs it, and that call
+	// waits for it alone. Without a limit, one that hangs (a lost packet, a name
+	// look-up that gets no answer) used up the whole call and with it the
+	// transaction's -begin-wait (loadlab, walpin-finish, 27 December 2026).
+	// connect_timeout in the connection string wins. The driver's own limit
+	// does not cover the name look-up, so that is bounded here.
+	if cfg.ConnConfig.ConnectTimeout == 0 {
+		cfg.ConnConfig.ConnectTimeout = DefaultConnectTimeout
+	}
+	limit, lookup := cfg.ConnConfig.ConnectTimeout, cfg.ConnConfig.LookupFunc
+	cfg.ConnConfig.LookupFunc = func(ctx context.Context, host string) ([]string, error) {
+		ctx, cancel := context.WithTimeout(ctx, limit)
+		defer cancel()
+		return lookup(ctx, host)
+	}
 	for _, o := range opts {
 		o(cfg)
 	}
@@ -186,6 +208,48 @@ func Init(ctx context.Context, dsn string) error {
 	return nil
 }
 
+// WithMinConns has Open open n connections before it returns, and the pool keep
+// that many: the first calls then do not wait for connections to be opened,
+// which under a burst of first transactions is when one that is slow to open
+// costs a client most. Below zero: as many as the pool may hold. Zero, the
+// default, opens them when first needed.
+func WithMinConns(n int) Option { return func(s *Store) { s.minConns = n } }
+
+// openAtStart opens the pool's minimum of connections at once, within ctx. One
+// that cannot be opened is logged and left to the pool to open later.
+func (s *Store) openAtStart(ctx context.Context) {
+	n := int(s.pool.Config().MinConns)
+	if n == 0 {
+		return
+	}
+	conns := make(chan *pgxpool.Conn, n)
+	errs := make(chan error, n)
+	for range n {
+		go func() {
+			c, err := s.pool.Acquire(ctx)
+			if err != nil {
+				errs <- err
+				return
+			}
+			conns <- c
+		}()
+	}
+	failed, first := 0, error(nil)
+	for range n {
+		select {
+		case c := <-conns:
+			defer c.Release()
+		case err := <-errs:
+			if failed++; first == nil {
+				first = err
+			}
+		}
+	}
+	if failed > 0 {
+		log.Printf("pin store: %d of %d connections could not be opened at start and are left for later: %v", failed, n, wrap(first))
+	}
+}
+
 // Open opens an initialised store. It never creates one. A pin is held for at
 // least minHold after its last completed write. now may be nil.
 //
@@ -198,7 +262,14 @@ func Open(ctx context.Context, dsn string, minHold time.Duration, now func() tim
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
-	pool, err := connect(ctx, dsn, s.poolSize)
+	pool, err := connect(ctx, dsn, s.poolSize, func(c *pgxpool.Config) {
+		if s.minConns != 0 {
+			c.MinConns = c.MaxConns
+			if s.minConns > 0 {
+				c.MinConns = min(int32(s.minConns), c.MaxConns)
+			}
+		}
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -234,6 +305,7 @@ func Open(ctx context.Context, dsn string, minHold time.Duration, now func() tim
 		return nil, err
 	}
 	s.startBatchers()
+	s.openAtStart(ctx)
 	return s, nil
 }
 

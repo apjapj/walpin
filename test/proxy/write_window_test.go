@@ -51,7 +51,7 @@ func TestWriteWindow(t *testing.T) {
 		p.WriteMetrics(&m)
 		return strings.Contains(m.String(), `cluster="blue",kind="assumed"} 1`)
 	}
-	for i := 0; i < 3; i++ { // the first answer on a connection is "unknown"
+	for i := 0; i < 3; i++ { // the first answer on a connection was "unknown" before 0.48.0
 		exec("SELECT count(*) FROM customers")
 	}
 	clear()
@@ -122,7 +122,7 @@ func TestWriteWindowOfAnotherTenant(t *testing.T) {
 		return n
 	}
 	acme, globex := conn("acme"), conn("globex")
-	for i := 0; i < 2; i++ { // the first answer on a connection is "unknown"
+	for i := 0; i < 2; i++ { // the first answer on a connection was "unknown" before 0.48.0
 		acme("SELECT count(*) FROM customers")
 	}
 	acme("INSERT INTO customers VALUES ('other', 'x') ON CONFLICT (tenant) DO UPDATE SET address = 'x'") // measured: acme's window opens

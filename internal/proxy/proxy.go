@@ -156,7 +156,7 @@ func clusterIndex(c pin.Cluster) int {
 
 // WriteMetrics writes the proxy's counters in the Prometheus text format.
 func (i *Inventory) WriteMetrics(w io.Writer) {
-	fmt.Fprintln(w, "# HELP walpin_proxy_transactions_total Transactions run through the proxy, by cluster and kind. Unknown ones (no earlier count on the connection) and assumed ones (the tenant was seen to write within -write-window, so the cluster was not asked) are treated as writes.")
+	fmt.Fprintln(w, "# HELP walpin_proxy_transactions_total Transactions run through the proxy, by cluster and kind. Unknown ones (the cluster gave no count of WAL records: PostgreSQL 17 or older, or it could not be read) and assumed ones (the tenant was seen to write within -write-window, so the cluster was not asked) are treated as writes.")
 	fmt.Fprintln(w, "# TYPE walpin_proxy_transactions_total counter")
 	for _, c := range []pin.Cluster{pin.Blue, pin.Green} {
 		for k, name := range []string{"read", "write", "unknown", "assumed"} {
@@ -480,6 +480,21 @@ func (b *pinBackend) acquire(ctx context.Context, req session.LinkRequest) (_ se
 	// this proxy ended. If there is none, the transaction will count as a write.
 	if pl.countsWAL() {
 		pl.walBefore = pl.walKept()
+		// No count is kept on a connection's first use and after a transaction
+		// that was assumed to write. If this one will be asked about, the count
+		// is read now, which the flush in the statement above has made current:
+		// one more round trip for these few, so that a read is seen as a read
+		// and a write opens the tenant's write window at once. Before 0.48.0
+		// they counted as "unknown".
+		if pl.walBefore == "" {
+			if b.inv.wroteLately(b.tenant) {
+				// Not asked about, even if the window closes while it runs:
+				// it has no count to compare with.
+				pl.inWindow = true
+			} else if n, err := pl.query(ctx, walRecords); err == nil {
+				pl.walBefore = n
+			}
+		}
 	}
 	return session.AcquiredLink{Link: pl, Meta: ac.Meta}, false, nil
 }
@@ -501,6 +516,9 @@ type pinLink struct {
 	// walBefore is the connection's count of WAL records when its last
 	// transaction ended, or empty if unknown.
 	walBefore string
+	// inWindow is set for a transaction that began inside its tenant's write
+	// window on a connection with no count kept: it is assumed to write.
+	inWindow bool
 	// state is the client session's; start holds the watched settings as the
 	// transaction began, after the client's were applied.
 	state *state
@@ -769,7 +787,7 @@ func (l *pinLink) afterLeave() error {
 	read, known, assumed := false, false, false
 	switch {
 	case !l.countsWAL():
-	case l.b.inv.wroteLately(l.b.tenant):
+	case l.inWindow || l.b.inv.wroteLately(l.b.tenant):
 		// The tenant was seen to write a moment ago: its pin is moving anyway,
 		// so the cluster is spared the question and this counts as a write.
 		// The count kept on the connection is now out of date, so it is
