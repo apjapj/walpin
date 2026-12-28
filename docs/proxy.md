@@ -933,6 +933,11 @@ Early software, not yet for production use: see [limits](limits.md) and
   never finished with `-write-window 0` (4 runs). The price: a tenant that reads within the window after a
   write stays pinned until the other cluster has confirmed the position at that read, a little later than its
   write. `-write-window 0` restores the question after every transaction.
+- **A read can count as a write right after a checkpoint.** The proxy tells a read from a write by the
+  connection's count of WAL records. On a cluster with data checksums (the default from PostgreSQL 18) or
+  `wal_log_hints`, the first read of a row version after a checkpoint writes one record, a page image for the
+  hint it sets, and that read is counted as a write: its tenant stays pinned until the other cluster confirms
+  that position, and its write window opens. The safe side, and rare: once per changed page per checkpoint.
 - **Reads still cost the pin store two writes.** The in-flight record is made
   before the proxy knows whether the transaction will write. Telling reads apart
   shortens pins; it does not reduce store traffic.

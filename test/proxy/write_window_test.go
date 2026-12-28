@@ -14,6 +14,19 @@ import (
 	"github.com/apjapj/walpin/internal/proxy"
 )
 
+// hinted reads the table on the cluster directly. With data checksums (the
+// default from PostgreSQL 18) the first read of a row version after a
+// checkpoint writes one WAL record, a page image for the hint it sets, and the
+// proxy then counts that read as a write: the safe side, but not what these
+// tests ask about. Read once here, a row has its hints and a read through the
+// proxy writes nothing.
+func (e *env) hinted(t *testing.T) {
+	t.Helper()
+	if _, err := e.pools[pin.Blue].Exec(e.ctx, "SELECT count(*) FROM customers"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // With a write window, a read that follows a measured write of the tenant is
 // counted as a write without asking the cluster; once the window is over a
 // read is a read again.
@@ -51,6 +64,7 @@ func TestWriteWindow(t *testing.T) {
 		p.WriteMetrics(&m)
 		return strings.Contains(m.String(), `cluster="blue",kind="assumed"} 1`)
 	}
+	e.hinted(t)
 	for i := 0; i < 3; i++ { // the first answer on a connection was "unknown" before 0.48.0
 		exec("SELECT count(*) FROM customers")
 	}
@@ -66,6 +80,7 @@ func TestWriteWindow(t *testing.T) {
 	}
 	clear()
 	time.Sleep(window + 200*time.Millisecond)
+	e.hinted(t)
 	// The first transaction asked about after the window may still look like a
 	// write (the kept count is from before the read above); the next is a read.
 	exec("SELECT count(*) FROM customers")
@@ -122,6 +137,7 @@ func TestWriteWindowOfAnotherTenant(t *testing.T) {
 		return n
 	}
 	acme, globex := conn("acme"), conn("globex")
+	e.hinted(t)
 	for i := 0; i < 2; i++ { // the first answer on a connection was "unknown" before 0.48.0
 		acme("SELECT count(*) FROM customers")
 	}
@@ -130,6 +146,7 @@ func TestWriteWindowOfAnotherTenant(t *testing.T) {
 	if n := count("assumed"); n != 1 {
 		t.Fatalf("%d transactions assumed to write after acme's second write, want 1", n)
 	}
+	e.hinted(t)
 	writes, reads := count("write"), count("read")
 	globex("SELECT count(*) FROM customers") // on the connection acme just wrote through
 	globex("SELECT count(*) FROM customers")

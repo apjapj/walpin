@@ -25,6 +25,12 @@
   PostgreSQL 16 and 18 with 0.48.0, and 2 to 3 s here; on 19 it was 2 to 3 s with both. No write failed and no
   read was stale in any run. Not changed: the statement that releases pins, which averaged 19 to 40 ms (0.74 s
   at most) and was named by the sampler one to three times a run.
+### Fixed
+- **Tests: the two write window tests no longer fail when a checkpoint falls before one of their reads**
+  (`TestWriteWindowOfAnotherTenant` failed once in 10 runs: "3 transactions assumed to write, want 1"). The
+  first read of a row version after a checkpoint writes a WAL record on a cluster with data checksums, and the
+  proxy counts that read as a write. The tests now read the table once directly before the reads they count.
+  The proxy is unchanged; [proxy.md](docs/proxy.md#limits) now says so.
 
 ## 0.48.0 - 2026-12-28
 ### Fixed
