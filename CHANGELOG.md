@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.48.0 - 2026-12-27
+## 0.48.0 - 2026-12-28
 ### Fixed
 - **A session no longer takes a second server connection while its last one is on the way back to the pool.**
   The proxy answers the client as soon as a transaction has left the guard and returns the server connection
