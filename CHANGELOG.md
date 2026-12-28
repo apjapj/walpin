@@ -18,6 +18,13 @@
   writing for one tenant it can be a little older than the latest time recorded, by what their clocks and their
   batches differ. `walpin status` shows it and `walpin_oldest_pin_write_age_seconds` is derived from it; nothing is
   decided on it. Releasing a pin still reads every write time.
+  On the two-proxy rig (32 tenants, 512 and 1,024 clients, PostgreSQL 16, 18 and 19, two runs each, 12 runs a
+  build) the two statements averaged 190 to 270 ms and 15 to 310 ms on 0.48.0, and the two that replace them 2 to
+  19 ms and 3 to 5 ms. A sampler of what kept the runner from emptying a record table named them 36 to 58 times a
+  run on 0.48.0 and once in the four runs here. `walpin finish` answered yes 6 to 9 s after the cut-over on
+  PostgreSQL 16 and 18 with 0.48.0, and 2 to 3 s here; on 19 it was 2 to 3 s with both. No write failed and no
+  read was stale in any run. Not changed: the statement that releases pins, which averaged 19 to 40 ms (0.74 s
+  at most) and was named by the sampler one to three times a run.
 
 ## 0.48.0 - 2026-12-28
 ### Fixed

@@ -21,10 +21,10 @@ Not promises and not a schedule. What is tested today is in [limits](limits.md) 
 - A way for pg-proxy to refuse a request without closing the session, to be offered upstream. walpin carries it as an
   [optional patch](patches/pg-proxy-retryable-begin.patch).
 - Not tested: quorum setups in the stale-read check of a split.
-- **The PostgreSQL store's listing queries are slow under heavy load.** `Snapshot` (`walpin status`, and the runner
-  before it starts drains) took up to 0.75 s with 1,024 clients and keeps the runner from truncating the rotating
-  tables while it runs ([design-inflight-records.md](design-inflight-records.md#what-e-would-need-and-d-too)).
-  Harmless since 0.48.0; making them faster is not started.
+- **The PostgreSQL store's listing queries were slow under heavy load (fixed in 0.49.0).** Still open: the
+  statement that releases pins reads all of a tenant's positions when none is beyond the confirmed one (19 to 40 ms
+  on average with 1,024 clients, 0.74 s at most). Asking the index first was tried and dropped: with fresh
+  statistics PostgreSQL then read whole position tables for each pin (up to 4.1 s).
 - Two proxies with separate pin stores on the same clusters can block each other's drains. Proxies must share a store.
 - **PostgreSQL store under a held snapshot (fixed in 0.44.0).** A transaction no longer updates its pin row; see [design-inflight-records.md](design-inflight-records.md). Still open: several busy tenants, rates above 800 a second with the proxy, a snapshot held for hours, the loadlab safety model extended to the rotation.
 - **A restored SQLite store file is not noticed.** Proposal: [design-sqlite-restore-check.md](design-sqlite-restore-check.md).
