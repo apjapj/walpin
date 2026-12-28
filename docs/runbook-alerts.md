@@ -113,6 +113,10 @@ managed to for 10 minutes. Nothing is unsafe and nothing stops: the tables grow,
 - `walpin_store_rotation_failures_total` rising: the runner asks for the table's lock and gives up after 100 ms. Look for who
   holds it: `SELECT pid, mode, granted, a.application_name, a.state, a.xact_start FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE relation::regclass::text LIKE 'walpin_store.%'`.
   A dump of the store database or a session left in a transaction after reading these tables is the usual one. End it.
+- Rising a little under heavy load is normal: walpin's own listing queries (`walpin status`, the runner before it
+  starts drains) hold the tables for longer than 100 ms at times. With proxies older than 0.48.0, a table missed
+  for a whole turn can make recording the ends of transactions slow ("recording end of transaction failed" in the
+  proxy's log); upgrade the proxies.
 - Not rising, and the age still grows: no runner is calling `Release` at all (see the runner's own alerts), or its role may
   not truncate the tables (it must own them, or have `TRUNCATE`).
 - A transaction that stays open for hours keeps its record, and so its table, from being truncated. That one table then

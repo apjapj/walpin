@@ -175,6 +175,13 @@ Not measured with the proxy: more than one busy tenant, rates above 800 a second
 - **`TRUNCATE` takes an exclusive lock.** In the runs it got it within 100 ms in 113 of 117 attempts and never held
   anything up for longer; a table that still held a row was left for the next round. A long statement on the store (a
   dump taking its locks) would make it wait, so it must use a lock timeout and skip, as in the model.
+  Under more load it is skipped far more often: with 512 and 1,024 clients on two proxies (27 December 2026) it gave
+  up 5 to 22 times in a run of 100 seconds, and once 11 times in a row, a whole turn. What it waited for were
+  walpin's own queries that list the pins and the proxies with their in-flight counts (`Snapshot`: `walpin status`,
+  and the runner before it starts drains), which read every table and ran for up to 0.75 s there. A skipped
+  truncate also leaves the table with the statistics of its last vacuum, taken while it was empty; until 0.48.0
+  the statement that ends a batch of records was then planned to read the whole table. Since 0.48.0 that
+  statement does not join the table and is planned at each execution. The listing queries are as they were.
 - **The reaper and `Snapshot`** read all tables. Fenced holders' records are removed from each.
 - **Tests before it ships:** the conformance suite, the release-safety model, the stall rig as a gate, the kill-mid-batch
   test, a rolling upgrade across both steps under load, and a held snapshot in the stall rig.

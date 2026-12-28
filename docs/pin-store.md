@@ -354,6 +354,10 @@ store fell from about 17,000 transactions a second to under 1,000 in the model. 
   themselves, as before; both are still read.
 - The runner's role must be able to truncate the new tables (it does if it owns the schema, as after `walpin init`).
 - `walpin_store_rotation_age_seconds` and the alert `WalpinStoreNotRotating` say when the tables are not being emptied.
+- Under heavy load the runner often does not get a table's lock within its 100 ms and leaves the table for the next
+  round (`walpin_store_rotation_failures_total`). That is expected and costs nothing since 0.48.0. Before 0.48.0 a
+  table missed for a whole turn could make recording the ends of transactions slow, up to the store timeout
+  ([design](design-inflight-records.md#what-e-would-need-and-d-too)).
 - `walpin status` shows each proxy's walpin version, so you can see when the last 0.43 proxy has gone.
 
 - `walpin store upgrade` waits at most 5 seconds for a table's lock, so that it never queues in front of the proxies, and
