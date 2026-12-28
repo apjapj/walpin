@@ -500,3 +500,63 @@ func TestBeginBatchDoesNotWaitHoldingLocks(t *testing.T) {
 		}
 	}
 }
+
+// Listing the pins takes each tenant's highest position through the index on
+// (tenant, lsn) and reads no table in full, whatever the statistics say: with
+// 1,024 clients the view it replaced read every position recorded, and held
+// its lock on the record tables for up to 0.75 s.
+func TestListingPinsReadsTheIndexOnly(t *testing.T) {
+	t.Run("analysed with a few positions", func(t *testing.T) { listingPinsReadsTheIndexOnly(t, 5) })
+	t.Run("analysed empty", func(t *testing.T) { listingPinsReadsTheIndexOnly(t, 0) })
+}
+
+func listingPinsReadsTheIndexOnly(t *testing.T, kept int) {
+	dsn := newStore(t)
+	ctx := context.Background()
+	c, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(ctx)
+	if _, err := c.Exec(ctx, fmt.Sprintf(`
+ALTER TABLE walpin_store.prog_1 SET (autovacuum_enabled = off);
+INSERT INTO walpin_store.pins (tenant, owner) SELECT 'tenant_' || g, 'blue' FROM generate_series(0, 31) g;
+INSERT INTO walpin_store.prog_1 SELECT 'tenant_' || g %% 32, 'blue', g, g FROM generate_series(1, 6000) g;
+DELETE FROM walpin_store.prog_1 WHERE lsn > %d`, kept)); err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{"VACUUM (TRUNCATE off) walpin_store.prog_1", "ANALYZE walpin_store.prog_1",
+		"INSERT INTO walpin_store.prog_1 SELECT 'tenant_' || g % 32, 'blue', g, g + 7 FROM generate_series(10000, 160000) g"} {
+		if _, err := c.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := c.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, listSettings); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := tx.Query(ctx, "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) "+listPinsSQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := strings.Join(lines, "\n")
+	if strings.Count(p, "Index Scan Backward using prog_") != parts || strings.Contains(p, "Seq Scan on prog_") || strings.Contains(p, "Bitmap") {
+		t.Errorf("listing the pins does not take the highest position through the index:\n%s", p)
+	}
+	// And it answers: tenant_0's highest position is 160000, recorded at 160007.
+	var lsn, at int64
+	if err := tx.QueryRow(ctx, "SELECT lsn, last_write FROM ("+strings.Replace(listPinsSQL,
+		"greatest(p.lsn, coalesce(m.lsn, 0)), greatest(p.last_write, coalesce(m.at, 0))",
+		"greatest(p.lsn, coalesce(m.lsn, 0)) AS lsn, greatest(p.last_write, coalesce(m.at, 0)) AS last_write", 1)+
+		") s WHERE tenant = 'tenant_0'").Scan(&lsn, &at); err != nil || lsn != 160000 || at != 160007 {
+		t.Errorf("tenant_0: position %d at %d, %v; want 160000 at 160007", lsn, at, err)
+	}
+}

@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.49.0 - 2026-12-28
+### Changed
+- **Listing the PostgreSQL pin store no longer reads every position recorded.** `Snapshot` runs for every
+  metrics scrape, for `walpin status`, `progress` and `finish`, and in the runner before it starts drains, and
+  while it runs the runner cannot empty a record table. For each pin it asked for the highest position and the
+  latest write time recorded since the pin was last folded in; no index answers the second, so it read all of
+  a tenant's positions, for every tenant. It also counted the transactions in flight for each pin and each
+  holder through the indexes on tenant and holder, walking the entries of every record ended since the table's
+  turn began. And PostgreSQL compiled the statements (`jit`) before running them. It now takes each pin's
+  highest position from each of the three tables through the index, three lookups a pin; counts the
+  transactions in flight for all tenants and holders in one pass; and sets `jit`, bitmap scans and sorts off
+  for its own transaction. On a store filled as by 1,024 clients (32 tenants, 3.4 million positions, 1,000
+  transactions in flight, 1.9 million ended records not yet removed, PostgreSQL 18) the two statements took
+  about 4 s and 0.4 s, and now take about 3 ms and 20 to 30 ms.
+  **The last write shown for a pin is now the time recorded with its highest position.** With several proxies
+  writing for one tenant it can be a little older than the latest time recorded, by what their clocks and their
+  batches differ. `walpin status` shows it and `walpin_oldest_pin_write_age_seconds` is derived from it; nothing is
+  decided on it. Releasing a pin still reads every write time.
+- **Releasing pins looks for a position beyond the confirmed one first**, which the index answers, and reads a
+  tenant's write times only when there is none. Under load there is one, and the pin is skipped at once.
+
 ## 0.48.0 - 2026-12-28
 ### Fixed
 - **A session no longer takes a second server connection while its last one is on the way back to the pool.**

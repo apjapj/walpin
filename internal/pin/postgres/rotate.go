@@ -103,6 +103,49 @@ CREATE INDEX prog_%[1]d_tenant ON walpin_store.prog_%[1]d (tenant, lsn);`, n)
 	return b.String()
 }()
 
+// listSettings are set for the transaction that lists. Without jit: the
+// planner's cost for these statements is high enough for it to compile them,
+// which took longer than running them (about 240 ms against 3). Without bitmap
+// scans and sorts: for a prog table it takes to be small, the planner would
+// fetch all of a tenant's positions and sort them to find the highest, where
+// the index gives it in order.
+const listSettings = "SET LOCAL jit = off; SET LOCAL enable_bitmapscan = off; SET LOCAL enable_sort = off"
+
+// listPinsSQL lists the pins with the positions recorded since they were last
+// folded in. For each pin it takes, from each prog table, the one row with the
+// highest position, through the index on (tenant, lsn): three index lookups a
+// pin whatever the tables hold. The view pins_now asked for max(at) as well,
+// which no index answers, and read every position of every tenant for it
+// (3.4 million rows in a store filled as by 1,024 clients). The last write is
+// therefore the time recorded with the highest position. With several proxies
+// writing for one tenant that can be a little older than the latest time
+// recorded, by what their clocks and their batches differ; it is shown by
+// walpin status and exported as an age, and nothing is decided on it.
+var listPinsSQL = func() string {
+	var b strings.Builder
+	b.WriteString(`SELECT p.tenant, p.owner, greatest(p.lsn, coalesce(m.lsn, 0)), greatest(p.last_write, coalesce(m.at, 0)),
+	p.drain_id, p.drain_until
+FROM walpin_store.pins p LEFT JOIN LATERAL (SELECT max(x.lsn) AS lsn, max(x.at) AS at FROM (`)
+	for n := range parts {
+		if n > 0 {
+			b.WriteString(" UNION ALL")
+		}
+		fmt.Fprintf(&b, `
+	(SELECT g.lsn, g.at FROM walpin_store.prog_%d g WHERE g.tenant = p.tenant AND g.owner = p.owner
+	 ORDER BY g.tenant DESC, g.lsn DESC LIMIT 1)`, n)
+	}
+	b.WriteString(") x) m ON true ORDER BY p.tenant")
+	return b.String()
+}()
+
+// listInFlightSQL counts the transactions in flight for each tenant and for
+// each holder, with the oldest start, in one pass over the record tables.
+// Asked for each pin and each holder through the indexes on tenant and holder,
+// as before, every count walked the index entries of the records ended since
+// the table's turn began.
+const listInFlightSQL = `SELECT grouping(t.holder) = 0, t.tenant, t.holder, count(*), coalesce(min(t.started), 0)
+FROM walpin_store.inflight t GROUP BY GROUPING SETS ((t.tenant), (t.holder))`
+
 // inPart rewrites a statement written for the table txns to use txns_<part>.
 func inPart(sql string, part int) string {
 	return strings.ReplaceAll(sql, "walpin_store.txns ", fmt.Sprintf("walpin_store.txns_%d ", part))
@@ -118,8 +161,12 @@ func perPart(sql string) (out [parts]string) {
 // idle: the pin has no transaction in flight. ahead: a position recorded for
 // it is beyond $2, or was written after $3 (Release) or beyond $4 (a drain).
 const (
-	idle         = "NOT EXISTS (SELECT 1 FROM walpin_store.inflight t WHERE t.tenant = pins.tenant)"
-	noneAhead    = "NOT EXISTS (SELECT 1 FROM walpin_store.positions g WHERE g.tenant = pins.tenant AND g.owner = pins.owner AND (g.lsn > $2 OR g.at > $3))"
+	idle = "NOT EXISTS (SELECT 1 FROM walpin_store.inflight t WHERE t.tenant = pins.tenant)"
+	// noneAhead asks for a position beyond $2 first, which the index on
+	// (tenant, lsn) answers, and reads the tenant's positions for a later write
+	// only when there is none: under load there is one, and the pin is skipped.
+	noneAhead = "CASE WHEN EXISTS (SELECT 1 FROM walpin_store.positions g WHERE g.tenant = pins.tenant AND g.owner = pins.owner AND g.lsn > $2) THEN false" +
+		" ELSE NOT EXISTS (SELECT 1 FROM walpin_store.positions g WHERE g.tenant = pins.tenant AND g.owner = pins.owner AND g.at > $3) END"
 	noneAheadOf4 = "NOT EXISTS (SELECT 1 FROM walpin_store.positions g WHERE g.tenant = pins.tenant AND g.owner = pins.owner AND g.lsn > $4)"
 )
 

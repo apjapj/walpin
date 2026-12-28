@@ -797,20 +797,28 @@ func (s *Store) Reap(ctx context.Context, holder pin.HolderID, at map[pin.Cluste
 }
 
 // Snapshot implements pin.Inspector. It reads one consistent view.
+//
+// It runs often (every metrics scrape, walpin status, the runner before it
+// starts drains) and holds a lock on every record table while it does, which
+// keeps the runner from emptying them. So its statements read through an
+// index or go over a table once: see listPinsSQL and listInFlightSQL.
 func (s *Store) Snapshot(ctx context.Context) (snap pin.Snapshot, err error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	opts := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 	err = pgx.BeginTxFunc(ctx, s.pool, opts, func(tx pgx.Tx) error {
+		snap = pin.Snapshot{}
 		now := s.now().UnixNano()
-		rows, err := tx.Query(ctx, `SELECT p.tenant, p.owner, p.lsn, p.last_write, p.drain_id, p.drain_until,
-			(SELECT count(*) FROM walpin_store.inflight t WHERE t.tenant = p.tenant) FROM walpin_store.pins_now p ORDER BY p.tenant`)
+		if _, err := tx.Exec(ctx, listSettings); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, listPinsSQL)
 		if err != nil {
 			return err
 		}
 		var p pin.PinInfo
 		var lsn, last, drain, until int64
-		if _, err := pgx.ForEachRow(rows, []any{&p.Tenant, &p.Owner, &lsn, &last, &drain, &until, &p.InFlight}, func() error {
+		if _, err := pgx.ForEachRow(rows, []any{&p.Tenant, &p.Owner, &lsn, &last, &drain, &until}, func() error {
 			q := p
 			q.LSN = pin.LSN(lsn)
 			if last != 0 {
@@ -824,19 +832,44 @@ func (s *Store) Snapshot(ctx context.Context) (snap pin.Snapshot, err error) {
 		}); err != nil {
 			return err
 		}
-		rows, err = tx.Query(ctx, `SELECT h.id, h.until, h.condemned, h.reaped, h.version,
-			(SELECT count(*) FROM walpin_store.inflight t WHERE t.holder = h.id),
-			(SELECT coalesce(min(started), 0) FROM walpin_store.inflight t WHERE t.holder = h.id) FROM walpin_store.holders h ORDER BY h.until DESC`)
+		type count struct {
+			n     int
+			began int64
+		}
+		byTenant, byHolder := map[string]int{}, map[string]count{}
+		rows, err = tx.Query(ctx, listInFlightSQL)
+		if err != nil {
+			return err
+		}
+		var forHolder bool
+		var tenant, holder *string
+		var n, began int64
+		if _, err := pgx.ForEachRow(rows, []any{&forHolder, &tenant, &holder, &n, &began}, func() error {
+			switch {
+			case forHolder && holder != nil:
+				byHolder[*holder] = count{int(n), began}
+			case !forHolder && tenant != nil:
+				byTenant[*tenant] = int(n)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		for i := range snap.Pins {
+			snap.Pins[i].InFlight = byTenant[snap.Pins[i].Tenant]
+		}
+		rows, err = tx.Query(ctx, "SELECT h.id, h.until, h.condemned, h.reaped, h.version FROM walpin_store.holders h ORDER BY h.until DESC")
 		if err != nil {
 			return err
 		}
 		var h pin.HolderInfo
 		var id string
-		var began int64
-		_, err = pgx.ForEachRow(rows, []any{&id, &until, &h.Condemned, &h.Reaped, &h.Version, &h.InFlight, &began}, func() error {
+		_, err = pgx.ForEachRow(rows, []any{&id, &until, &h.Condemned, &h.Reaped, &h.Version}, func() error {
 			q := h
-			if began != 0 {
-				q.OldestBegan = time.Unix(0, began)
+			c := byHolder[id]
+			q.InFlight = c.n
+			if c.began != 0 {
+				q.OldestBegan = time.Unix(0, c.began)
 			}
 			q.ID, q.Until = pin.HolderID(id), time.Unix(0, until)
 			snap.Holders = append(snap.Holders, q)
