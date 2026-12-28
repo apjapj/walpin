@@ -161,12 +161,8 @@ func perPart(sql string) (out [parts]string) {
 // idle: the pin has no transaction in flight. ahead: a position recorded for
 // it is beyond $2, or was written after $3 (Release) or beyond $4 (a drain).
 const (
-	idle = "NOT EXISTS (SELECT 1 FROM walpin_store.inflight t WHERE t.tenant = pins.tenant)"
-	// noneAhead asks for a position beyond $2 first, which the index on
-	// (tenant, lsn) answers, and reads the tenant's positions for a later write
-	// only when there is none: under load there is one, and the pin is skipped.
-	noneAhead = "CASE WHEN EXISTS (SELECT 1 FROM walpin_store.positions g WHERE g.tenant = pins.tenant AND g.owner = pins.owner AND g.lsn > $2) THEN false" +
-		" ELSE NOT EXISTS (SELECT 1 FROM walpin_store.positions g WHERE g.tenant = pins.tenant AND g.owner = pins.owner AND g.at > $3) END"
+	idle         = "NOT EXISTS (SELECT 1 FROM walpin_store.inflight t WHERE t.tenant = pins.tenant)"
+	noneAhead    = "NOT EXISTS (SELECT 1 FROM walpin_store.positions g WHERE g.tenant = pins.tenant AND g.owner = pins.owner AND (g.lsn > $2 OR g.at > $3))"
 	noneAheadOf4 = "NOT EXISTS (SELECT 1 FROM walpin_store.positions g WHERE g.tenant = pins.tenant AND g.owner = pins.owner AND g.lsn > $4)"
 )
 

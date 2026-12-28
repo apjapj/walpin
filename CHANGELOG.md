@@ -18,8 +18,6 @@
   writing for one tenant it can be a little older than the latest time recorded, by what their clocks and their
   batches differ. `walpin status` shows it and `walpin_oldest_pin_write_age_seconds` is derived from it; nothing is
   decided on it. Releasing a pin still reads every write time.
-- **Releasing pins looks for a position beyond the confirmed one first**, which the index answers, and reads a
-  tenant's write times only when there is none. Under load there is one, and the pin is skipped at once.
 
 ## 0.48.0 - 2026-12-28
 ### Fixed
