@@ -23,8 +23,15 @@
   19 ms and 3 to 5 ms. A sampler of what kept the runner from emptying a record table named them 36 to 58 times a
   run on 0.48.0 and once in the four runs here. `walpin finish` answered yes 6 to 9 s after the cut-over on
   PostgreSQL 16 and 18 with 0.48.0, and 2 to 3 s here; on 19 it was 2 to 3 s with both. No write failed and no
-  read was stale in any run. Not changed: the statement that releases pins, which averaged 19 to 40 ms (0.74 s
-  at most) and was named by the sampler one to three times a run.
+  read was stale in any run.
+- **Releasing pins looks at each pin's highest position first.** The statement asked, for every pin of the
+  cluster, whether any position recorded for it is beyond the confirmed one or was written within the hold
+  time, and PostgreSQL walked the tenant's positions to find one. It now takes the highest
+  position from each of the three tables through the index, and under load that one answers; only a pin whose
+  highest positions are all confirmed and old has the rest walked for a later write time, as before. It runs
+  with the listing's planner settings. On the same rig the statement averaged 7 to 26 ms with 0.48.0 and 19 to 40 ms
+  beside the new listing alone, and 2 to 14 ms with this change (12 runs; slowest call 0.78 s against 0.86 s);
+  the sampler named it once in four runs of three versions, against one to three times a run.
 ### Fixed
 - **Tests: the two write window tests no longer fail when a checkpoint falls before one of their reads**
   (`TestWriteWindowOfAnotherTenant` failed once in 10 runs: "3 transactions assumed to write, want 1"). The

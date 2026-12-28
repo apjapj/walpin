@@ -158,11 +158,31 @@ func perPart(sql string) (out [parts]string) {
 	return out
 }
 
+// noneAhead: no position recorded for the pin is beyond $2 or was written
+// after $3. It looks at the highest position in each table first, which the
+// index on (tenant, lsn) hands over at once: under load that one is beyond $2
+// or just written, and the pin is skipped. Only when none is does it walk the
+// tenant's positions, from the highest down, for a later write time (no index
+// has the time). Asked as one NOT EXISTS over all positions it walked them
+// for every pin, 19 to 40 ms a call with 1,024 clients; asked as
+// EXISTS inside a CASE, PostgreSQL read whole tables for each pin once it had
+// fresh statistics (loadlab, walpin-listing, 28 December 2026). The ORDER BY
+// and the scalar form keep each lookup on the index.
+var noneAhead = func() string {
+	const from = " FROM walpin_store.prog_%d g WHERE g.tenant = pins.tenant AND g.owner = pins.owner"
+	const highest = " ORDER BY g.tenant DESC, g.lsn DESC LIMIT 1)"
+	var top, late []string
+	for n := 0; n < parts; n++ {
+		top = append(top, fmt.Sprintf("coalesce((SELECT g.lsn > $2 OR g.at > $3"+from+highest+", false)", n))
+		late = append(late, fmt.Sprintf("(SELECT true"+from+" AND g.at > $3"+highest+" IS NULL", n))
+	}
+	return "CASE WHEN " + strings.Join(top, " OR ") + " THEN false ELSE " + strings.Join(late, " AND ") + " END"
+}()
+
 // idle: the pin has no transaction in flight. ahead: a position recorded for
 // it is beyond $2, or was written after $3 (Release) or beyond $4 (a drain).
 const (
 	idle         = "NOT EXISTS (SELECT 1 FROM walpin_store.inflight t WHERE t.tenant = pins.tenant)"
-	noneAhead    = "NOT EXISTS (SELECT 1 FROM walpin_store.positions g WHERE g.tenant = pins.tenant AND g.owner = pins.owner AND (g.lsn > $2 OR g.at > $3))"
 	noneAheadOf4 = "NOT EXISTS (SELECT 1 FROM walpin_store.positions g WHERE g.tenant = pins.tenant AND g.owner = pins.owner AND g.lsn > $4)"
 )
 

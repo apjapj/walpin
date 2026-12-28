@@ -572,6 +572,13 @@ func (s *Store) Release(ctx context.Context, owner pin.Cluster, confirmed pin.LS
 			now := s.now()
 			where := "owner = $1 AND lsn <= $2 AND last_write <= $3 AND (drain_id = 0 OR drain_until <= $4) AND " + idle + " AND " + noneAhead
 			args := []any{string(owner), v, now.Add(-s.minHold).UnixNano(), now.UnixNano()}
+			// The planner's settings of the listing, for the same reason: with
+			// statistics taken while a table was empty it would sort all of a
+			// tenant's positions for each pin instead of taking the highest
+			// from the index.
+			if _, err := tx.Exec(ctx, listSettings); err != nil {
+				return err
+			}
 			// A pin someone is using is skipped: it is not releasable anyway.
 			rows, err := tx.Query(ctx, "SELECT tenant FROM walpin_store.pins WHERE "+where+
 				" AND tenant > $5 ORDER BY tenant LIMIT $6 FOR UPDATE SKIP LOCKED", append(args, after, releaseChunk)...)

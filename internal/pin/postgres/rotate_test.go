@@ -560,3 +560,73 @@ DELETE FROM walpin_store.prog_1 WHERE lsn > %d`, kept)); err != nil {
 		t.Errorf("tenant_0: position %d at %d, %v; want 160000 at 160007", lsn, at, err)
 	}
 }
+
+// Release asks whether a pin has a position beyond the confirmed one, or one
+// written within the hold time: by the highest position in each table first,
+// and only then by the write times of the rest.
+func TestReleaseLooksAtTheHighestPositionFirst(t *testing.T) {
+	dsn := newStore(t)
+	ctx := context.Background()
+	s := mustOpen(t, dsn, 100*time.Nanosecond, func() time.Time { return time.Unix(0, 1000) })
+	c, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(ctx)
+	// quiet: all confirmed and old. ahead: its highest is beyond 50. late: a
+	// lower position was written last (two proxies, clocks apart). fresh: its
+	// highest was just written. Hold time: written after 900.
+	if _, err := c.Exec(ctx, `
+INSERT INTO walpin_store.pins (tenant, owner) SELECT x, 'blue' FROM unnest(ARRAY['quiet', 'ahead', 'late', 'fresh']) x;
+INSERT INTO walpin_store.prog_1 VALUES ('quiet', 'blue', 10, 10), ('quiet', 'blue', 20, 20),
+	('ahead', 'blue', 10, 10), ('late', 'blue', 10, 950), ('late', 'blue', 20, 20);
+INSERT INTO walpin_store.prog_2 VALUES ('ahead', 'blue', 60, 60);
+INSERT INTO walpin_store.prog_0 VALUES ('fresh', 'blue', 30, 950), ('quiet', 'blue', 5, 5)`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Release(ctx, pin.Blue, 50); err != nil || n != 1 {
+		t.Fatalf("released %d pins, %v; want 1", n, err)
+	}
+	var left string
+	if err := c.QueryRow(ctx, "SELECT string_agg(tenant, ' ' ORDER BY tenant) FROM walpin_store.pins").Scan(&left); err != nil || left != "ahead fresh late" {
+		t.Fatalf("pins left: %q, %v; want ahead fresh late", left, err)
+	}
+
+	// And each lookup stays on the index, whatever the statistics say: taken
+	// while the tables were empty, and taken full.
+	for i := 0; i < parts; i++ {
+		if _, err := c.Exec(ctx, fmt.Sprintf(`
+ALTER TABLE walpin_store.prog_%[1]d SET (autovacuum_enabled = off);
+TRUNCATE walpin_store.prog_%[1]d;
+ANALYZE walpin_store.prog_%[1]d;
+INSERT INTO walpin_store.prog_%[1]d SELECT 'tenant_' || g %% 32, 'blue', g, g FROM generate_series(%[2]d, %[3]d) g`, i, i*60000+1, (i+1)*60000)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.Exec(ctx, `INSERT INTO walpin_store.pins (tenant, owner) SELECT 'tenant_' || g, 'blue' FROM generate_series(0, 31) g;
+SET plan_cache_mode = force_generic_plan;
+`+strings.ReplaceAll(listSettings, "SET LOCAL", "SET")+`;
+PREPARE rel(text, bigint, bigint, bigint) AS SELECT tenant FROM walpin_store.pins
+	WHERE owner = $1 AND lsn <= $2 AND last_write <= $3 AND (drain_id = 0 OR drain_until <= $4) AND `+idle+" AND "+noneAhead); err != nil {
+		t.Fatal(err)
+	}
+	for _, stats := range []string{"taken empty", "taken full"} {
+		for _, confirmed := range []int{100000, 200000} { // most pins skipped at once; every position walked
+			rows, err := c.Query(ctx, fmt.Sprintf("EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) EXECUTE rel('blue', %d, 1000000, 0)", confirmed))
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := strings.Join(lines, "\n")
+			if strings.Count(p, "Index Scan Backward using prog_") != 2*parts || strings.Contains(p, "Seq Scan on prog_") || strings.Contains(p, "Bitmap") || strings.Contains(p, "Sort") {
+				t.Errorf("statistics %s, confirmed %d: release does not read the positions through the index from the highest down:\n%s", stats, confirmed, p)
+			}
+		}
+		if _, err := c.Exec(ctx, "ANALYZE walpin_store.prog_0; ANALYZE walpin_store.prog_1; ANALYZE walpin_store.prog_2; ANALYZE walpin_store.pins"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
