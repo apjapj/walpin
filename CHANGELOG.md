@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.49.0 - 2026-12-28
+## 0.49.0 - 2026-12-29
 ### Changed
 - **Listing the PostgreSQL pin store no longer reads every position recorded.** `Snapshot` runs for every
   metrics scrape, for `walpin status`, `progress` and `finish`, and in the runner before it starts drains, and
