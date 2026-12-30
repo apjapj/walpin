@@ -25,6 +25,9 @@ import (
 // old one recorded after the promotion. Until then nothing is settled, and the
 // next call tries again.
 func (c *Clusters) RecordStore(ctx context.Context, e pin.Epoch) error {
+	// Two waits for locks, one for replication, and statements on both clusters.
+	ctx, cancel := context.WithTimeout(ctx, 2*c.timeout+3*c.lock)
+	defer cancel()
 	var errs []error
 	for _, cl := range []pin.Cluster{pin.Blue, pin.Green} {
 		_, err := c.pools[cl].Exec(ctx, "SELECT walpin.claim_store($1, $2)", e.System, e.Timeline)
@@ -120,6 +123,8 @@ func (c *Clusters) Settled(ctx context.Context, e pin.Epoch) bool {
 // StoreRecord reads what a cluster has recorded about the pin store, and how
 // many connections are still entered under a timeline lower than the one given.
 func (c *Clusters) StoreRecord(ctx context.Context, cluster pin.Cluster, timeline int32) (pin.StoreRecord, error) {
+	ctx, cancel := c.within(ctx, 0)
+	defer cancel()
 	r := pin.StoreRecord{Recorded: true}
 	p := c.pools[cluster]
 	err := p.QueryRow(ctx, "SELECT system, claimed, settled FROM walpin.store").Scan(&r.System, &r.Claimed, &r.Settled)

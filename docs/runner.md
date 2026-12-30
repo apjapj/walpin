@@ -22,6 +22,7 @@ WALPIN_GREEN='host=green user=walpin dbname=app' \
 | `-min-hold` | 0 | Use the same value as the proxies; release applies it |
 | `-blue-slot`, `-green-slot` | `from_blue`, `from_green` | The slot on each cluster used by the other's subscription |
 | `-lock-timeout` | 2s | How long a fence waits for a dead proxy's transaction |
+| `-cluster-timeout` | 5s | Longest one call to a cluster may take, waits for locks apart. Also the limit for opening a connection to a cluster, unless its connection string sets `connect_timeout` |
 | `-once` | off | One pass, then exit; status 1 if it failed |
 | `-drain-after` | 0 (off) | Drain a tenant whose pin has stayed this long though the ramp wants it elsewhere |
 | `-drain-timeout` | 10s | Longest a drain may hold a tenant's new transactions |

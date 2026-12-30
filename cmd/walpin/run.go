@@ -43,6 +43,7 @@ func run(args []string) int {
 	blueSlot := fs.String("blue-slot", "from_blue", "slot on blue used by green's subscription")
 	greenSlot := fs.String("green-slot", "from_green", "slot on green used by blue's subscription")
 	lockTimeout := fs.Duration("lock-timeout", 2*time.Second, "how long a fence waits for a holder's transactions")
+	clusterTimeout := fs.Duration("cluster-timeout", pg.DefaultTimeout, "longest one call to a cluster may take, waits for locks apart")
 	once := fs.Bool("once", false, "run one pass, then exit with status 1 if it failed")
 	metrics := fs.String("metrics-listen", "", "host:port to serve /metrics, /healthz and /readyz on, over plain HTTP; give -metrics-token-file or keep it private")
 	metricsToken := fs.String("metrics-token-file", "", "file holding a token that a reader of /metrics must send (Authorization: Bearer TOKEN); /healthz and /readyz stay open")
@@ -83,7 +84,7 @@ func run(args []string) int {
 	defer s.Close()
 	logStoreProblem(ctx, s)
 	c, err := pg.Open(ctx, pg.Config{
-		BlueDSN: *blue, GreenDSN: *green, LockTimeout: *lockTimeout,
+		BlueDSN: *blue, GreenDSN: *green, LockTimeout: *lockTimeout, Timeout: *clusterTimeout,
 		Slots: map[pin.Cluster]string{pin.Blue: *blueSlot, pin.Green: *greenSlot},
 	})
 	if err != nil {

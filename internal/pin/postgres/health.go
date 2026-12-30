@@ -191,6 +191,8 @@ func (s *Store) StartupProblem(ctx context.Context) string {
 
 // Health reads the store server's health now.
 func (s *Store) Health(ctx context.Context) (Health, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
 	return ScanHealth(s.beat.QueryRow(ctx, HealthSQL).Scan)
 }
 

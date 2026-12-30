@@ -25,13 +25,24 @@ type Config struct {
 	// LockTimeout bounds how long a fence waits for a holder's running
 	// transactions before it fails. Default 2s.
 	LockTimeout time.Duration
+	// Timeout bounds each call to a cluster, the waits for locks apart, and
+	// opening a connection unless the connection string sets connect_timeout:
+	// a cluster or network that has stopped answering must not hold the
+	// runner's pass, which has no deadline of its own. Default 5s.
+	Timeout time.Duration
 }
+
+// DefaultTimeout bounds each call to a cluster unless Config.Timeout says
+// otherwise.
+const DefaultTimeout = 5 * time.Second
 
 // Clusters implements release.Positions and reap.Fencer.
 type Clusters struct {
 	pools map[pin.Cluster]*pgxpool.Pool
 	slots map[pin.Cluster]string
 	lock  time.Duration
+	// timeout bounds one call; see Config.Timeout.
+	timeout time.Duration
 	// caughtUp holds what replication must reach before a new pin store
 	// timeline runs. Only the runner's pass uses it.
 	caughtUp struct {
@@ -45,7 +56,10 @@ func Open(ctx context.Context, cfg Config) (*Clusters, error) {
 	c := &Clusters{
 		pools: map[pin.Cluster]*pgxpool.Pool{},
 		slots: map[pin.Cluster]string{pin.Blue: "from_blue", pin.Green: "from_green"},
-		lock:  cfg.LockTimeout,
+		lock:  cfg.LockTimeout, timeout: cfg.Timeout,
+	}
+	if c.timeout <= 0 {
+		c.timeout = DefaultTimeout
 	}
 	for k, v := range cfg.Slots {
 		if v != "" {
@@ -62,18 +76,37 @@ func Open(ctx context.Context, cfg Config) (*Clusters, error) {
 			return nil, fmt.Errorf("%s: %w", cl, errors.New("invalid connection string"))
 		}
 		pc.MaxConns = 4
+		// The driver's own limit does not cover the name look-up.
+		if pc.ConnConfig.ConnectTimeout == 0 {
+			pc.ConnConfig.ConnectTimeout = c.timeout
+		}
+		limit, lookup := pc.ConnConfig.ConnectTimeout, pc.ConnConfig.LookupFunc
+		pc.ConnConfig.LookupFunc = func(ctx context.Context, host string) ([]string, error) {
+			ctx, cancel := context.WithTimeout(ctx, limit)
+			defer cancel()
+			return lookup(ctx, host)
+		}
 		p, err := pgxpool.NewWithConfig(ctx, pc)
 		if err != nil {
 			c.Close()
 			return nil, fmt.Errorf("%s: %w", cl, err)
 		}
 		c.pools[cl] = p
-		if err := p.Ping(ctx); err != nil {
+		pctx, cancel := context.WithTimeout(ctx, c.timeout)
+		err = p.Ping(pctx)
+		cancel()
+		if err != nil {
 			c.Close()
 			return nil, fmt.Errorf("%s: %w", cl, err)
 		}
 	}
 	return c, nil
+}
+
+// within bounds one call: the call timeout and, for a call that waits for
+// locks, each of those waits.
+func (c *Clusters) within(ctx context.Context, lockWaits int) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, c.timeout+time.Duration(lockWaits)*c.lock)
 }
 
 // Close releases the connections.
@@ -86,6 +119,8 @@ func (c *Clusters) Close() {
 // Confirmed implements release.Positions: how far the other cluster has
 // confirmed owner's WAL.
 func (c *Clusters) Confirmed(ctx context.Context, owner pin.Cluster) (pin.LSN, error) {
+	ctx, cancel := c.within(ctx, 0)
+	defer cancel()
 	var s *string
 	slot := c.slots[owner]
 	err := c.pools[owner].QueryRow(ctx,
@@ -105,6 +140,8 @@ func (c *Clusters) Confirmed(ctx context.Context, owner pin.Cluster) (pin.LSN, e
 // other cluster is connected to it, and whether the server has given up on it
 // (max_slot_wal_keep_size and the like). A lost slot holds nothing back.
 func (c *Clusters) Slot(ctx context.Context, owner pin.Cluster) (obs.Slot, error) {
+	ctx, cancel := c.within(ctx, 0)
+	defer cancel()
 	var b *int64
 	var status *string
 	var out obs.Slot
@@ -129,6 +166,8 @@ func (c *Clusters) Slot(ctx context.Context, owner pin.Cluster) (obs.Slot, error
 // holder's guarded transactions, or a connection it holds through walpin.enter,
 // is still running.
 func (c *Clusters) Fence(ctx context.Context, cluster pin.Cluster, holder pin.HolderID) (pin.LSN, error) {
+	ctx, cancel := c.within(ctx, 3)
+	defer cancel()
 	p := c.pools[cluster]
 	tx, err := p.Begin(ctx)
 	if err != nil {
@@ -206,6 +245,8 @@ func (c *Clusters) Prune(ctx context.Context) (int, error) {
 	var n int
 	var errs []error
 	for _, cl := range []pin.Cluster{pin.Blue, pin.Green} {
+		ctx, cancel := c.within(ctx, 0)
+		defer cancel()
 		tag, err := c.pools[cl].Exec(ctx, `DELETE FROM walpin.backends b WHERE NOT EXISTS (
 			SELECT 1 FROM pg_stat_activity a WHERE a.pid = b.pid AND coalesce(a.backend_start = b.started, true))`)
 		if err != nil {
@@ -221,6 +262,8 @@ func (c *Clusters) Prune(ctx context.Context) (int, error) {
 // It never lifts an existing fence.
 func (c *Clusters) Register(ctx context.Context, holder pin.HolderID) error {
 	for cl, p := range c.pools {
+		ctx, cancel := c.within(ctx, 0)
+		defer cancel()
 		if _, err := p.Exec(ctx, "SELECT walpin.register($1)", string(holder)); err != nil {
 			return fmt.Errorf("register on %s: %w", cl, err)
 		}
@@ -231,6 +274,8 @@ func (c *Clusters) Register(ctx context.Context, holder pin.HolderID) error {
 // CurrentLSN returns the cluster's current WAL position. A position read after
 // a transaction ends is at or beyond that transaction's commit.
 func (c *Clusters) CurrentLSN(ctx context.Context, cluster pin.Cluster) (pin.LSN, error) {
+	ctx, cancel := c.within(ctx, 0)
+	defer cancel()
 	var s string
 	if err := c.pools[cluster].QueryRow(ctx, "SELECT pg_current_wal_lsn()::text").Scan(&s); err != nil {
 		return 0, err

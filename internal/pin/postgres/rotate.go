@@ -280,6 +280,9 @@ func (s *Store) rotate(ctx context.Context) {
 		return
 	}
 	next := (partAt(s.now().UnixNano()) + 1) % parts
+	// Release's caller, the runner's pass, has no deadline of its own.
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
 	if err := s.empty(ctx, next); err != nil {
 		s.rotateFails.Add(1)
 		return

@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.50.0 - 2026-12-30
+### Fixed
+- **A cluster that stops answering no longer stops the runner.** `walpin run` gives its pass no deadline, and
+  its calls to the two clusters (the replication positions, the slot, the pin store's record, the fence, the
+  pruning of backend records) had no time limit of their own. A cluster or network that went silent without
+  closing the connection therefore held the pass for as long as the silence lasted: no pin was released and
+  no tenant drained on either side, and nothing was logged. Each call now gives up after `-cluster-timeout`
+  (new, 5 s), waits for locks apart, and the runner logs the error and goes on to the next pass, as it does
+  when a cluster refuses connections. Opening a connection to a cluster has the same limit, the name look-up
+  included, unless the connection string sets `connect_timeout`; `walpin run`, `status`, `progress` and
+  `check` therefore no longer wait without end at start for a cluster that accepts a connection and says
+  nothing.
+- **A PostgreSQL pin store that stops answering no longer stops the runner either.** Every pass the runner
+  asks the store to release pins, and that call first looks for a record table to empty. The look ran under
+  the caller's deadline, and the runner's pass has none, so it waited without end; the call that reads the
+  store's health had the same gap. Both now give up after `-store-timeout`, like every other call to the
+  store.
+
+  Found by reading the code and shown by two new tests, each against a server reached through a relay that
+  stops passing bytes and keeps the connections open: every call to the store (20) and every call of the
+  runner to a cluster (8) must return. Before the change the store's release and health calls and all eight
+  cluster calls did not. Not tested: a real network fault, and the proxy's own connections to the clusters,
+  which this change does not touch.
+
 ## 0.49.0 - 2026-12-29
 ### Changed
 - **Listing the PostgreSQL pin store no longer reads every position recorded.** `Snapshot` runs for every
