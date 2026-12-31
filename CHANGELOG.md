@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.50.0 - 2026-12-30
+## 0.50.0 - 2026-12-31
 ### Fixed
 - **A cluster that stops answering no longer stops the runner.** `walpin run` gives its pass no deadline, and
   its calls to the two clusters (the replication positions, the slot, the pin store's record, the fence, the
