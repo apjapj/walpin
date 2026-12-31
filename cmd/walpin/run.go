@@ -298,6 +298,7 @@ func proxyCmd(args []string) int {
 	metricsToken := fs.String("metrics-token-file", "", "file holding a token that a reader of /metrics must send (Authorization: Bearer TOKEN); /healthz and /readyz stay open")
 	shutdownTimeout := fs.Duration("shutdown-timeout", 30*time.Second, "on SIGTERM, how long transactions in flight may finish before the proxy exits anyway")
 	lease := fs.Duration("lease-ttl", 10*time.Second, "how long a heartbeat keeps this proxy alive; after that the runner reaps it")
+	clusterTimeout := fs.Duration("cluster-timeout", pg.DefaultTimeout, "longest opening a connection to a cluster may take, unless its connection string sets connect_timeout, and longest each of the proxy's own questions to a cluster at start may take")
 	maxConns := fs.Int("max-conns", 20, "most connections the proxy keeps to each cluster, shared by all clients")
 	minConns := fs.Int("min-conns", 0, "connections to each cluster the proxy opens at start and keeps open, so that the first transactions sent to a cluster do not wait for connections to be opened; at most -max-conns")
 	storeMinConns := fs.Int("store-min-conns", -1, "connections to a PostgreSQL pin store the proxy opens at start and keeps open, so that the first transactions do not wait for them to be opened; -1: as many as -store-pool allows, 0: open them when first needed")
@@ -406,7 +407,7 @@ func proxyCmd(args []string) int {
 		log.Printf("walpin proxy: ramp from the store: %s (version %d)", rmp.Get().Describe(), followed.version.Load())
 		go followed.follow(ctx, rs, rmp, time.Second, "walpin proxy", nil)
 	}
-	c, err := pg.Open(ctx, pg.Config{BlueDSN: *blue, GreenDSN: *green})
+	c, err := pg.Open(ctx, pg.Config{BlueDSN: *blue, GreenDSN: *green, Timeout: *clusterTimeout})
 	starting.done("clusters")
 	if err != nil {
 		log.Printf("walpin proxy: %v (after %v)", err, starting)
@@ -427,6 +428,7 @@ func proxyCmd(args []string) int {
 		BeginWait:            *beginWait,
 		MaxConns:             int32(*maxConns),
 		MinConns:             int32(*minConns),
+		ClusterTimeout:       *clusterTimeout,
 		MaxClientConns:       int32(*maxClients),
 		MaxPendingLogins:     *maxPending,
 	})

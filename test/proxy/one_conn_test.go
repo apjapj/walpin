@@ -45,13 +45,19 @@ func TestSessionKeepsToOneServerConnection(t *testing.T) {
 		t.Errorf("client backends on blue: %d before %d statements of one client, %d after", before, n, after)
 	}
 	e.quiet(t)
+	// Before PostgreSQL 18 the proxy cannot tell reads from writes, so every
+	// transaction is counted as "unknown" there.
+	var v int
+	if err := e.pools[pin.Blue].QueryRow(e.ctx, "SELECT current_setting('server_version_num')::int").Scan(&v); err != nil {
+		t.Fatal(err)
+	}
 	var m strings.Builder
 	e.last.WriteMetrics(&m)
 	for _, line := range regexp.MustCompile(`(?m)^walpin_proxy_(transactions_total\{cluster="blue",kind="unknown"\}|return_wait_timeouts_total) .*$`).FindAllString(m.String(), -1) {
 		t.Log(line)
 		f := strings.Fields(line)
 		got, _ := strconv.Atoi(f[len(f)-1])
-		if strings.Contains(line, "unknown") && got > 1 || strings.Contains(line, "timeouts") && got > 0 {
+		if strings.Contains(line, "unknown") && got > 1 && v >= 180000 || strings.Contains(line, "timeouts") && got > 0 {
 			t.Errorf("%s: want at most one unknown transaction and no timeout", line)
 		}
 	}

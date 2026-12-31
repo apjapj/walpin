@@ -79,6 +79,10 @@ type Options struct {
 	WriteWindow     time.Duration
 	TenantMaxConns  int
 	TenantMaxWait   time.Duration
+	// ClusterTimeout is the longest opening a connection to a cluster may take,
+	// unless its connection string sets connect_timeout, and the longest each of
+	// the proxy's own questions to a cluster at start may take. Default 5s.
+	ClusterTimeout time.Duration
 	// Step, if set, is called as each part of starting ends, to time it.
 	Step func(name string)
 }
@@ -140,6 +144,12 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 	if o.LeaseTTL <= 0 {
 		o.LeaseTTL = 10 * time.Second
 	}
+	if o.ClusterTimeout <= 0 {
+		o.ClusterTimeout = 5 * time.Second
+	}
+	// A cluster that accepts a connection and then says nothing must not hold
+	// the start for ever: ctx has no deadline of its own.
+	ask := func() (context.Context, context.CancelFunc) { return context.WithTimeout(ctx, o.ClusterTimeout) }
 	p := &Proxy{sessions: newRegistry(), done: make(chan error, 1), fenced: make(chan struct{})}
 	fail := func(err error) (*Proxy, error) { p.closeBackends(); return nil, err }
 	p.stopBeat = func() {}
@@ -162,6 +172,18 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 		}
 		cfg.MaxConns = o.MaxConns
 		cfg.MinConns = min(o.MinConns, o.MaxConns)
+		// Without a limit a transaction that needs a new connection waits for
+		// as long as its client does. The driver's own limit does not cover
+		// the name look-up.
+		if cfg.ConnConfig.ConnectTimeout == 0 {
+			cfg.ConnConfig.ConnectTimeout = o.ClusterTimeout
+		}
+		limit, lookup := cfg.ConnConfig.ConnectTimeout, cfg.ConnConfig.LookupFunc
+		cfg.ConnConfig.LookupFunc = func(ctx context.Context, host string) ([]string, error) {
+			ctx, cancel := context.WithTimeout(ctx, limit)
+			defer cancel()
+			return lookup(ctx, host)
+		}
 		pg, err := pgxpool.NewWithConfig(ctx, cfg)
 		if err != nil {
 			return fail(fmt.Errorf("%s: could not create pool", c.name))
@@ -170,8 +192,10 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 			var have bool
 			// The simple protocol, here and below: the extended one would leave
 			// a prepared statement on a connection that clients are given later.
-			err := pg.QueryRow(ctx, "SELECT to_regprocedure('walpin.enter(text,text,integer)') IS NOT NULL"+
+			qctx, cancel := ask()
+			err := pg.QueryRow(qctx, "SELECT to_regprocedure('walpin.enter(text,text,integer)') IS NOT NULL"+
 				" AND coalesce(has_table_privilege(to_regclass('walpin.store'), 'SELECT'), false)", pgx.QueryExecModeSimpleProtocol).Scan(&have)
+			cancel()
 			if err == nil && !have {
 				err = errors.New("run deploy/sql/guard.sql and its grants again: this version needs a newer one")
 			}
@@ -183,9 +207,14 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 		// An older guard has no walpin.reenter: the proxy then calls walpin.enter
 		// for every transaction, as before 0.47.0.
 		var again bool
-		if err := pg.QueryRow(ctx, "SELECT to_regprocedure('walpin.reenter(text)') IS NOT NULL"+
-			" AND to_regprocedure('walpin.reenter(text,text,integer)') IS NOT NULL", pgx.QueryExecModeSimpleProtocol).Scan(&again); err != nil {
-			again = false
+		qctx, cancel := ask()
+		err = pg.QueryRow(qctx, "SELECT to_regprocedure('walpin.reenter(text)') IS NOT NULL"+
+			" AND to_regprocedure('walpin.reenter(text,text,integer)') IS NOT NULL", pgx.QueryExecModeSimpleProtocol).Scan(&again)
+		cancel()
+		if err != nil {
+			// Not an old guard: the cluster did not answer.
+			pg.Close()
+			return fail(fmt.Errorf("connect to %s: %w", c.name, err))
 		}
 		reenter[c.name] = again
 		if !again && o.Logf != nil {

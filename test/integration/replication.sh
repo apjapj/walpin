@@ -53,7 +53,8 @@ echo "ok: stalled apply holds the position until resumed"
 [ "$(sql blue "SELECT count(*) FROM orders")" = 52 ] || fail "blue row count"
 [ "$(sql green "SELECT count(*) FROM orders")" = 52 ] || fail "green row count"
 for c in blue green; do
-  errs=$(sql $c "SELECT coalesce(sum(apply_error_count + sync_error_count), 0) FROM pg_stat_subscription_stats")
+  # The sync error counter is one column up to PostgreSQL 18 and more than one from 19: add up whatever is there.
+  errs=$(sql $c "SELECT coalesce(sum(e.value::bigint), 0) FROM pg_stat_subscription_stats s, jsonb_each_text(to_jsonb(s)) e WHERE e.key LIKE '%error_count'")
   [ "$errs" = 0 ] || fail "$c has $errs replication errors"
 done
 echo "ok: both clusters converged with no replication errors"

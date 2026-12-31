@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -111,8 +112,23 @@ func (c *Clusters) within(ctx context.Context, lockWaits int) (context.Context, 
 
 // Close releases the connections.
 func (c *Clusters) Close() {
-	for _, p := range c.pools {
-		p.Close()
+	// After a call has timed out the driver tells the cluster to cancel it, and
+	// closing a pool waits for that, up to 15 seconds for a cluster that stays
+	// silent. The caller is on its way out, so it waits no longer than one call
+	// may take; the connections are closed in the background.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		for _, p := range c.pools {
+			wg.Add(1)
+			go func() { defer wg.Done(); p.Close() }()
+		}
+		wg.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(c.timeout):
 	}
 }
 

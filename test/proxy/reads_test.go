@@ -24,6 +24,13 @@ func released(t *testing.T, e *env) bool {
 
 func TestReadsDoNotPin(t *testing.T) {
 	e := setup(t)
+	var v int
+	if err := e.pools[pin.Blue].QueryRow(e.ctx, "SELECT current_setting('server_version_num')::int").Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	if v < 180000 {
+		t.Skip("the proxy tells reads from writes on PostgreSQL 18 and later only")
+	}
 	c := e.client(t, pgx.QueryExecModeSimpleProtocol)
 	clear := func() {
 		if _, err := e.store.Release(e.ctx, pin.Blue, ^pin.LSN(0)>>1); err != nil {

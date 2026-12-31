@@ -149,4 +149,13 @@ wait:
 	if took := time.Since(start); took > timeout+3*time.Second {
 		t.Errorf("Open against a silent cluster took %v", took.Round(time.Millisecond))
 	}
+
+	// Closing must not wait for the silent cluster either: the runner is on its
+	// way out. The driver alone would wait up to 15 seconds here.
+	start = time.Now()
+	c.Close()
+	t.Logf("Close        %7v", time.Since(start).Round(time.Millisecond))
+	if took := time.Since(start); took > timeout+time.Second {
+		t.Errorf("Close after a silent cluster took %v", took.Round(time.Millisecond))
+	}
 }

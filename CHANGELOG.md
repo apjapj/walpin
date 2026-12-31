@@ -18,11 +18,33 @@
   store's health had the same gap. Both now give up after `-store-timeout`, like every other call to the
   store.
 
-  Found by reading the code and shown by two new tests, each against a server reached through a relay that
+- **A cluster that stops answering no longer holds the proxy's new connections, or its start.** The proxy
+  opened its connections to a cluster with no time limit, so a transaction that needed a new one waited for as
+  long as its client did when the cluster accepted the connection and said nothing; and a proxy started
+  against such a cluster never finished starting. Opening a connection now gives up after `-cluster-timeout`
+  (new for `walpin proxy` too, 5 s), the name look-up included, unless the connection string sets
+  `connect_timeout`, and the transaction is refused or retried as for a cluster that refuses connections
+  (`-begin-wait`). The proxy's own questions to a cluster at start have the same limit, and a start that gets
+  no answer now fails with "connect to blue" instead of going on to report an old guard.
+- **The runner stops promptly after a cluster went silent.** After a call has timed out, the driver waits up
+  to 15 seconds for the cluster while closing the connection, and `walpin run`, `status`, `progress` and
+  `check` waited for that on their way out. They now wait no longer than `-cluster-timeout`.
+
+  Found by reading the code and shown by three new tests, each against a server reached through a relay that
   stops passing bytes and keeps the connections open: every call to the store (20) and every call of the
-  runner to a cluster (8) must return. Before the change the store's release and health calls and all eight
-  cluster calls did not. Not tested: a real network fault, and the proxy's own connections to the clusters,
-  which this change does not touch.
+  runner to a cluster (8) must return, and the proxy must refuse the silent cluster's tenant within its
+  limits, serve a tenant of the other cluster without delay, fail to start, and serve the tenant again once
+  the cluster answers. Before the change the store's release and health calls and all eight cluster calls did
+  not return, a new session's first transaction waited for as long as its client (20 s in the test), and the
+  proxy's start had not returned after 10 s. With the change the session whose pooled connection had gone
+  silent was refused after 5 s, a new session after the connection limit (0.5 s as the test sets it), the
+  other cluster's tenant was served in under a second each time, and the runner's close took 0.5 s, and that
+  test took 3.4 s where it had taken 17.0 s. Not tested: a real network fault, and a statement in the middle of a
+  transaction on a cluster that goes silent, which waits as it would on a direct connection.
+
+  The whole test suite (`dev/test-all.sh`) passed on PostgreSQL 16, 18 and 19. It had only been run on 18
+  before: two proxy tests now leave out what the proxy can do from 18 on when the server is older, and the
+  replication check adds up whichever error counters the server has (19 has more than one).
 
 ## 0.49.0 - 2026-12-29
 ### Changed
