@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.51.0 - 2027-01-01
+### Fixed
+- **The proxy lets go of a client that cancelled its statement on a silent cluster and left.** When a cluster
+  stops answering in the middle of a client's transaction, the client's statement gets no answer; most drivers
+  then send a cancel request and close. The proxy forwarded the cancel request to the cluster and waited
+  without a limit for the cluster to close the cancel connection, holding the lock that closing the session's
+  cluster connection needs. The session, its cluster connection and its place under `-tenant-max-conns`
+  therefore stayed for as long as the silence lasted, and the proxy's stop waited for it until
+  `-shutdown-timeout`. Forwarding a cancel request now gives up after `-cluster-timeout`. Measured with a relay
+  that keeps its connections open and passes nothing (PostgreSQL 18, a 0.5 s limit): the session was still
+  there 20 s after the client had left; it is now gone after 0.56 s. A client that leaves without cancelling
+  was measured only with the fix: its session was gone after 0.51 s.
+
+  Not changed: the proxy sets no limit on a statement, so a client inside a transaction on a cluster that
+  stops answering waits until its own limit passes. Not tested: a real network fault (every test uses the
+  relay); in the test the proxy's reading of the cluster's position did not go through the relay, so what
+  becomes of the transaction's in-flight record during a real silence is not shown.
+
+### Changed
+- The release workflow asks the registry for the image's digest up to six times. The 0.50.0 release failed at
+  that step on "not found" straight after the tag was made, and passed when the step was run again.
+- `docs/design-read-only-transactions.md` has the read-heavy measurement it asked for (31 December 2026): the
+  pin store was not the limit, so the proposal is not built.
+
 ## 0.50.0 - 2026-12-31
 ### Fixed
 - **A cluster that stops answering no longer stops the runner.** `walpin run` gives its pass no deadline, and

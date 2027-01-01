@@ -57,6 +57,9 @@ type Config struct {
 	// RecordTimeout bounds recording a transaction's end position and entering
 	// or leaving the guard. Default 5s.
 	RecordTimeout time.Duration
+	// ClusterTimeout bounds forwarding a client's cancel request to a cluster.
+	// Zero means 5s.
+	ClusterTimeout time.Duration
 	// Holder is this proxy's identity, as registered on both clusters. It is
 	// quoted into SQL, so it must be letters and digits only.
 	Holder pin.HolderID
@@ -237,6 +240,9 @@ func New(cfg Config) (*Inventory, error) {
 	}
 	if cfg.RecordTimeout <= 0 {
 		cfg.RecordTimeout = 5 * time.Second
+	}
+	if cfg.ClusterTimeout <= 0 {
+		cfg.ClusterTimeout = 5 * time.Second
 	}
 	i := &Inventory{cfg: cfg, retry: newRetrier(), atLoginLog: onceLog{limit: 100}, retryLog: onceLog{limit: 1000}, leftLog: onceLog{limit: 1000}, pending: map[string]time.Time{}}
 	i.caps = &tenantCaps{max: cfg.TenantMaxConns, wait: cfg.TenantMaxWait}
@@ -559,6 +565,22 @@ func (l *pinLink) pgConn() *pgconn.PgConn {
 		return nil
 	}
 	return c.Conn().Conn().PgConn()
+}
+
+// Cancel forwards a client's cancel request to the cluster, and gives up after
+// the cluster timeout. The library's own waits for the cluster to close the
+// cancel connection with no limit, and holds the lock that closing the link
+// needs: against a cluster that had stopped answering, a client that cancelled
+// its statement and left kept its session, its cluster connection and its
+// place under -tenant-max-conns for as long as the silence lasted.
+func (l *pinLink) Cancel() error {
+	c := l.pgConn()
+	if c == nil {
+		return l.Link.Cancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), l.b.inv.cfg.ClusterTimeout)
+	defer cancel()
+	return c.CancelRequest(ctx)
 }
 
 // sawWrite notes that a transaction of the tenant was measured to have written.

@@ -201,8 +201,17 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           docker buildx imagetools create -t "$image:${GITHUB_REF_NAME#v}" \
             $(printf "$image@sha256:%s " *)
-          docker buildx imagetools inspect "$image:${GITHUB_REF_NAME#v}"
-          digest=$(docker buildx imagetools inspect "$image:${GITHUB_REF_NAME#v}" --format '{{json .Manifest}}' | jq -r .digest)
+          # The registry can answer "not found" for a moment after the tag is
+          # made (the 0.50.0 release failed here), so ask a few times.
+          digest=
+          for try in 1 2 3 4 5 6; do
+            if docker buildx imagetools inspect "$image:${GITHUB_REF_NAME#v}" &&
+              digest=$(docker buildx imagetools inspect "$image:${GITHUB_REF_NAME#v}" --format '{{json .Manifest}}' | jq -r .digest); then
+              case $digest in sha256:*) break;; esac
+            fi
+            echo "the registry has not shown the image yet (try $try)" >&2
+            sleep 10
+          done
           case $digest in sha256:*) ;; *) echo "no digest for the image: $digest" >&2; exit 1;; esac
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"

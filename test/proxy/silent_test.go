@@ -188,3 +188,100 @@ func TestSilentClusterProxy(t *testing.T) {
 		pprof.Lookup("goroutine").WriteTo(os.Stderr, 1)
 	}
 }
+
+// inFlight is the number of transactions the pin store counts as open for a tenant.
+func inFlight(t *testing.T, e *env, tenant string) int {
+	t.Helper()
+	snap, err := e.store.Snapshot(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pn := range snap.Pins {
+		if pn.Tenant == tenant {
+			return pn.InFlight
+		}
+	}
+	return 0
+}
+
+// A cluster that goes silent while a client is inside a transaction on it. The
+// client's next statement gets no answer, and the proxy sets no limit on a
+// statement, so the client waits until it gives up itself. Once it has, the
+// proxy must let go of the session and the cluster connection, whether the
+// client cancelled its statement first (as most drivers do when their own
+// limit passes) or just went away. When the cluster answers again the
+// transaction's write and its in-flight record must be gone. (The test's
+// reading of the cluster's position does not pass through the forwarder, so
+// the record can go during the silence here.)
+func TestSilentClusterMidTransaction(t *testing.T) {
+	e := setup(t)
+	addr, h, p := silentBlue(t, e)
+	const patience = 3 * time.Second // the client's own limit for one statement
+
+	for _, cancels := range []bool{true, false} {
+		name := "the client cancels and leaves"
+		if !cancels {
+			name = "the client leaves without a word"
+		}
+		c := silentClient(t, e, addr, "acme")
+		tx, err := c.Begin(e.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(e.ctx, "INSERT INTO customers VALUES ('silent-mid', 'x') ON CONFLICT (tenant) DO UPDATE SET address = excluded.address"); err != nil {
+			t.Fatal(err)
+		}
+		if n := inFlight(t, e, "acme"); n != 1 || p.Busy() != 1 {
+			t.Fatalf("%s: inside the transaction: %d in flight, %d session(s), want 1 and 1", name, n, p.Busy())
+		}
+
+		h.set(true)
+		began := time.Now()
+		if cancels {
+			// pgx sends a cancel request and closes when the context ends.
+			ctx, cancel := context.WithTimeout(e.ctx, patience)
+			_, err = tx.Exec(ctx, "SELECT 1")
+			cancel()
+		} else {
+			time.AfterFunc(patience, func() { c.PgConn().Conn().Close() })
+			_, err = tx.Exec(e.ctx, "SELECT 1")
+		}
+		t.Logf("%s: its statement during the silence: %v after %v", name, err, time.Since(began).Round(10*time.Millisecond))
+		if err == nil {
+			t.Fatalf("%s: a statement was answered by a silent cluster", name)
+		}
+		c.PgConn().Conn().Close()
+
+		left := time.Now()
+		for p.Busy() != 0 {
+			if time.Since(left) > 5*time.Second {
+				t.Errorf("%s: its session is still there 5s after it left, during the silence", name)
+				pprof.Lookup("goroutine").WriteTo(os.Stderr, 1)
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Logf("%s: session gone %v after it left; in flight for acme: %d", name, time.Since(left).Round(10*time.Millisecond), inFlight(t, e, "acme"))
+
+		h.set(false)
+		back := time.Now()
+		for p.Busy() != 0 || inFlight(t, e, "acme") != 0 {
+			if time.Since(back) > 15*time.Second {
+				t.Fatalf("%s: 15s after blue answered again: %d session(s), %d in flight for acme", name, p.Busy(), inFlight(t, e, "acme"))
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Logf("%s: in-flight record gone %v after blue answered again", name, time.Since(back).Round(10*time.Millisecond))
+		if got := e.scalar(pin.Blue, "SELECT count(*) FROM customers WHERE tenant = 'silent-mid'"); got != "0" {
+			t.Errorf("%s: the abandoned transaction's row is on blue: count %s", name, got)
+		}
+		c2 := silentClient(t, e, addr, "acme")
+		if d, err := silentWrite(e, c2, "silent-acme", 5*time.Second); err != nil {
+			t.Errorf("%s: acme after blue answered again: %v after %v", name, err, d)
+		}
+		c2.Close(e.ctx)
+		for p.Busy() != 0 {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+}

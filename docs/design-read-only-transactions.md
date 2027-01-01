@@ -1,6 +1,7 @@
 # Read-only transactions without pin store writes
 
-Status: proposal, 28 December 2026. Nothing here is built or measured unless it says so.
+Status: proposal, 28 December 2026; the read-heavy measurement it asked for was run on 31 December 2026 (see
+"What was measured"). Nothing here is built.
 
 ## What a read costs today
 
@@ -48,12 +49,26 @@ create a role without write rights; `walpin check` could verify that.
 
 ## What is not known
 
-- **How much it would save.** No run has measured the store's load by kind of transaction. In the two-proxy
-  rig two of three transactions are reads, and the begin and end statements are the store's largest by total
-  time (1,024 clients, 28 December 2026), but that run shows no limit reached because of them. A read-heavy run
-  that brings the store to its limit comes first.
+- **How much it would save on a setup where the store is the limit.** The run of 31 December 2026 (below) did
+  not reach the store's limit with reads.
 - Whether clients that would use it open multi-statement read-only transactions.
+
+## What was measured
+
+A read-heavy run on walpin 0.50.0, 31 December 2026: one 48-thread host, clusters in memory, 32 tenants, a
+PostgreSQL pin store, PostgreSQL 16, 18 and 19, two rounds of about 100 s each, against the same rig's normal
+mix. With 28 of the 32 tenants only reading, the proxies completed 7.83 to 8.35 million transactions, against
+5.11 to 5.24 million for the normal mix: 51 to 59 per cent more. No transaction failed and none read stale
+data. In the first round the pin store's processes used less processor time under the read-heavy load (390 to
+620 per cent of one thread) than under the normal mix (940 to 990 per cent), while the cluster that
+served the tenants used 2,000 to 2,500 per cent and the container with the proxies, runners and load about
+1,250 to 1,330. The store was not what limited the run.
+
+What the run does not show: every part shared the one host, so no part was measured alone; only processor
+time was read, not the store's waits; and the clusters were in memory.
 
 ## Recommendation
 
-Not for 0.49.0. Measure a read-heavy load first; if the store is the limit, build C.
+Not built. The measurement did not find the store to be the limit for a read-heavy load, so the saving would
+not show where it was measured, and each option gives up that a drain waits for reads. Build C only if a
+measurement on another setup finds the store's calls for reads to be the limit.

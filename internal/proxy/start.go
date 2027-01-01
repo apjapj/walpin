@@ -239,7 +239,7 @@ func Start(ctx context.Context, o Options) (*Proxy, error) {
 	inv, err := New(Config{
 		Store: o.Store, Blue: rt[pin.Blue], Green: rt[pin.Green], Statuses: statuses,
 		LSN: o.LSN, Tenants: o.Tenants, Preferred: o.Preferred, Logf: o.Logf,
-		Holder: o.Store.Holder(), BeginWait: o.BeginWait, ReportSessionState: o.ReportSessionState, NoReadDetection: o.NoReadDetection, Reenter: reenter, WriteWindow: o.WriteWindow, TenantMaxConns: o.TenantMaxConns, TenantMaxWait: o.TenantMaxWait,
+		Holder: o.Store.Holder(), BeginWait: o.BeginWait, ReportSessionState: o.ReportSessionState, NoReadDetection: o.NoReadDetection, Reenter: reenter, ClusterTimeout: o.ClusterTimeout, WriteWindow: o.WriteWindow, TenantMaxConns: o.TenantMaxConns, TenantMaxWait: o.TenantMaxWait,
 		// A cluster can refuse a proxy that the store still accepts, for
 		// example when two stores disagree. It cannot recover by itself.
 		Refused: func(c pin.Cluster) {
